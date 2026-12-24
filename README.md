@@ -1,0 +1,63 @@
+# dsh-hone
+
+DeepSeek Harness 0.4 的实验性「发育层」插件。
+
+它不只保存聊天摘要：把还没长成规则的经验先放进**碎片池**，接近阈值时提醒模型回看、归纳、落位；已经确认的事实留在短、常驻的记忆轨，产品现状和失败记录留在可按需查询的账本。程序只负责记账、计数、触发和送达，合并、裁决与落位仍由模型和用户决定。
+
+适合想自己调 DSH 记忆面、工具面和注意力机制的人。当前按 DSH `^0.4.0-alpha.1` 编写；内部仍然偏实验性，不承诺接口稳定。
+
+## 安装
+
+在 DSH 所在环境：
+
+```sh
+dsh plugin --profile desktop add github:Dingyu0306/dsh-hone
+```
+
+重启 DSH 后生效。`cordis.patch.yml` 已声明 bundle patch，不需要再把 row 手工写进 profile patch（重复的 id 会让加载器报错）。
+
+运行时数据默认在 `$DSH_HOME/hone`（未设置时为 `~/.dsh/hone`），也可以配置 `memoryDir` 指到别处。仓库不附带任何人的记忆或工作数据；首次启动会从空账本开始。
+
+## 提供一个工具，五个动作
+
+`memory` 工具注册在现有的工具面上：
+
+| action | 用途 |
+| --- | --- |
+| `recall` | 看摘要、取全文、列碎片或读程序账本 |
+| `remember` | 写入稳定事实，或记一条待发育的碎片 |
+| `forget` | 删除条目、删碎片源或清账本行 |
+| `work` | 把「重复工作」候选标成 proposed / accepted / built / rejected |
+| `feedback` | 把 dsh-hone 自己的问题交给配置的维护会话 |
+
+稳定轨有 `memory`、`user`、`key`、`session`、`facts`；程序维护的只读轨有 `fragments`、`failures`、`scripts`、`pwsh`、`artifacts`、`work`、`tools`。
+
+`recall target=fragments` 默认只返回紧凑索引（`#N [f-id] [tag] [kind] 日期 · 召回次数 · 截短现象`）。全文用 `ids=<f-id,…>` / `id=<f-id>` 或 `detail=full` 取；支持 `tag`、`kind`、`since`、`until`、`filter` 筛选。碎片有永久 `f-` id，`#N` 只是本次位置。
+
+## 机制面
+
+- **固定快照**：把会长期影响判断的稳定轨按「会话 → 项目 key → 全局 memory → user」的次序放入 system prompt context。条目多时由 `progressiveDisclosure` 选择摘要或全文，快照有硬上限。
+- **碎片发育**：碎片写入 `FRAGMENTS.jsonl`，有稳定 id 和召回计数；`recall` 只累计当页返回的条目。池子接近阈值时发一条事件提醒，到期清理按「上次召回」而不是创建时间计算。归纳和落位仍由模型读原文后判断。
+- **重复工作候选**：程序从 `pwsh` / 脚本 / `run_py` 账本按形状计数，达阈值时只发**一条 digest**，让模型 `recall target=work` 看多个原文样本后裁决。`rejected` 是终态：同形再次累计不再提醒，历史仍可查。
+- **失败账本与提醒**：失败计数与 `lastFailure` 窗口只用来触发「同工具、同错误码先失败多次再成功」的定向回顾；aborted 不算。不靠猜输出文本判断失败。
+- **使用信号**：`TOOL_USAGE.jsonl` 记录每工具调用成功/失败次数；`recall target=tools` 可查。历史调用不会自动回填。
+- **跨会话反馈**：`action=feedback` 把报告写入 `FEEDBACK.jsonl` 并投给 `FEEDBACK_TARGET.txt` 指向的维护会话。同一来源在 500ms 窗口内的多条反馈合成一条 digest，逐条保留 id 与正文，只 `prompt` 一次。
+- **默认本地**：所有账本都是 `$DSH_HOME/hone` 下的本地文件；插件不自行联网。跨会话反馈也走本机 DSH 的 session controller。
+
+配置项的默认值和范围在 `lib/config.js`；核心接线在 `lib/index.js`，`memory` 工具定义在 `lib/tool.js`。
+
+## 测试
+
+```sh
+npm test
+```
+
+使用 Node 内置测试运行器（Node >= 22）。测试全部使用临时目录和 mock，不读写真实的 `$DSH_HOME/hone`。
+
+## 与 DeepSeek Harness 的版本关系
+
+面向 DSH 0.4 的 `tools` / `systemPrompt` / `agent.inject` 与 session controller 接口。DSH 升级若有结构变化，先跑测试再在当前 profile 做一次只读验证。
+
+## 许可
+
+本仓库以 **MITNC-1.0**（MIT + NO CLAUDE License）提供，全文见 [LICENSE](LICENSE)。这是 source-available 的自定义许可，不是 OSI 开源许可证。
