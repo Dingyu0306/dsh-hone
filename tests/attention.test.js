@@ -136,7 +136,10 @@ test('repeated pwsh and script work become one digest condition', () => {
     assert.ok(rendered.includes('条件触发（事件提醒）'))
     assert.ok(rendered.includes('- 重复工作候选：触发候选条件'))
     assert.ok(rendered.includes('memory recall target=work'))
+    assert.ok(rendered.includes('升格为项目工具/脚本'))
+    assert.ok(rendered.includes('state=proposed'))
     assert.ok(rendered.includes('state=rejected'))
+    assert.ok(rendered.includes('别把 rejected 当白名单'))
     assert.ok(!rendered.includes('pwsh×2') && !rendered.includes('×2'), 'repeat count is not in a digest')
   } finally {
     cleanup(env.dir)

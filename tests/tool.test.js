@@ -568,6 +568,7 @@ test('recall and forget for the program ledgers', async () => {
     assert.equal(pwsh.ok, true)
     assert.ok(pwsh.entries.some((line) => line.includes('×2 node --test ""')))
     assert.ok(pwsh.message.includes('覆盖度判法'))
+    assert.ok(pwsh.message.includes('能否升格成项目工具/脚本'))
     assert.ok(pwsh.message.includes('llm-tool-interface-tuning'), 'ledger recall points at the tool-interface skill')
     const scripts = await call(ctx, { action: 'recall', target: 'scripts' })
     assert.equal(scripts.entries.length, 1)
