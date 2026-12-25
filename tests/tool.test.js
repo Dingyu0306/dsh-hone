@@ -82,8 +82,10 @@ test('tool contract: five actions, flat params, clear description', () => {
     assert.ok(ctx.tool.description.includes('feedback'))
     assert.ok(!ctx.tool.description.includes('hone:protocol'), 'cross-tool rules stay out of the tool schema')
     const actionDescription = ctx.tool.parameters.properties.action.description
-    assert.ok(actionDescription.includes('对后续工作有价值'), '主动判断价值是 remember 的主场景')
-    assert.ok(actionDescription.includes('先总结提炼'), '写入前要先把点总结提炼')
+    assert.ok(actionDescription.includes('会重付这次代价吗'), '反事实问是 remember 准入条件')
+    assert.ok(actionDescription.includes('代码/文档查不到'), '非显性问是 remember 准入条件')
+    assert.ok(actionDescription.includes('两问都过，先总结提炼'), '通过后先把点总结提炼')
+    assert.ok(actionDescription.includes('流水账/偶发不记'), '不记清单压缩进提示')
     assert.ok(actionDescription.includes('用户说「记住」或认可只是其中一种场景'), '显式记住和认可不是唯一触发')
     assert.ok(ctx.tool.parameters.properties.action.description.includes('成功后才能说'), '不得在落库前口头称已记下')
     assert.ok(ctx.tool.parameters.properties.id.description.includes('#N'), 'id description explains fragment positions')
