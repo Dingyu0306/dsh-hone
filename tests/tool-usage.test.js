@@ -34,3 +34,29 @@ test('tool usage aggregates by tool and keeps outcome buckets', () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('registered roster adds zero-use rows and low-use candidates ignore absent tools', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hone-tool-roster-'))
+  try {
+    const store = new ToolUsageStore(dir)
+    store.record({ tool: 'grep' })
+    assert.equal(store.observe(['grep', 'read', 'glob']).added, 2)
+    const rows = store.list()
+    assert.equal(rows.length, 3, 'the complete roster is in the ledger, not only called tools')
+    assert.equal(rows.find((row) => row.tool === 'read').count, 0)
+    assert.equal(rows.find((row) => row.tool === 'read').lastSeen, null)
+
+    assert.deepEqual(store.lowUse({ maxCalls: 0, minAgeMs: 0 }).map((row) => row.tool), ['glob', 'read'])
+    assert.equal(store.lowUse({ maxCalls: 0, minAgeMs: 86400000 }).length, 0, 'a new registration is not low-use yet')
+    assert.equal(store.lowUse({ maxCalls: 0, minAgeMs: 86400000, now: Date.now() + 2 * 86400000 }).length, 2)
+
+    assert.equal(store.observe(['grep']).added, 0)
+    assert.equal(store.lowUse({ maxCalls: 0, minAgeMs: 0 }).length, 0, 'absent tools do not trigger review')
+    assert.equal(store.list().length, 3, 'unavailable history is kept, not deleted')
+    store.observe(['grep', 'read', 'glob'])
+    assert.equal(store.list().find((row) => row.tool === 'grep').count, 1, 're-observing keeps the call count')
+    assert.equal(store.list().find((row) => row.tool === 'read').count, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -615,6 +615,12 @@ test('recall tools shows the per-tool usage ledger', async () => {
     const filtered = await call(ctx, { action: 'recall', target: 'tools', filter: 'pw' })
     assert.equal(filtered.total, 1)
     assert.ok(filtered.entries[0].includes('[pwsh]'))
+    ctx.toolUsage.observe(['run_py', 'pwsh', 'never'])
+    const complete = await call(ctx, { action: 'recall', target: 'tools' })
+    assert.equal(complete.total, 3, 'registered but never-called tools are in the ledger')
+    assert.ok(complete.entries.some((line) => line.includes('×0 [never]') && line.includes('未调用')))
+    assert.ok(complete.message.includes('低使用候选'))
+    assert.ok(complete.message.includes('未获同意不要禁用或移除'))
     const forget = await call(ctx, { action: 'forget', target: 'tools', ids: 'x' })
     assert.equal(forget.ok, false, 'usage is read-only through the tool')
   } finally {

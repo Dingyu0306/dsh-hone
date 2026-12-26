@@ -9,6 +9,7 @@ import { FailureStore } from '../lib/failures.js'
 import { ScriptStore } from '../lib/scripts.js'
 import { PwshStore } from '../lib/pwsh.js'
 import { resolveConfig } from '../lib/config.js'
+import { ToolUsageStore } from '../lib/tool-usage.js'
 import {
   ATTENTION_KEYS, collectConditions, conditionScope, formatArtifacts, isSubagent, renderAttention,
 } from '../lib/attention.js'
@@ -164,6 +165,28 @@ test('failure ledger over limit emits a single pointer with no counts or top lis
   }
 })
 
+test('low-use registered tools emit a review pointer and require asking the user', () => {
+  const env = setup({ toolUsageReviewDays: 0, toolUsageLowCalls: 0 })
+  try {
+    const toolUsage = new ToolUsageStore(env.dir)
+    toolUsage.observe(['glob', 'read', 'core'])
+    toolUsage.record({ tool: 'read' })
+    const conditions = collectConditions({ ...env, toolUsage, keys: ['toolUsage'] })
+    assert.equal(conditions.length, 1, 'many low-use tools collapse into one digest')
+    assert.deepEqual(Object.keys(conditions[0]).sort(), ['key', 'scope'])
+    assert.equal(conditions[0].key, 'toolUsage')
+    assert.equal(conditions[0].scope, 'global')
+    const rendered = renderAttention({ conditions, locale: 'zh' }).text
+    assert.ok(rendered.includes('工具使用：有登记后很少使用的工具'))
+    assert.ok(rendered.includes('memory recall target=tools'))
+    assert.ok(rendered.includes('ask_user'))
+    assert.ok(rendered.includes('未获同意前不要改工具面'))
+    assert.ok(!rendered.includes('glob') && !rendered.includes('×0'), 'candidates stay behind the live query')
+  } finally {
+    cleanup(env.dir)
+  }
+})
+
 test('multiple triggers render as one event list; hints can share the same notice', () => {
   const env = setup()
   try {
@@ -224,6 +247,7 @@ test('condition scopes share global/project views and keep session views separat
   assert.equal(conditionScope(a, 'track:memory', config), 'global')
   assert.equal(conditionScope(a, 'fragments', config), 'global')
   assert.equal(conditionScope(a, 'work:abcd', config), 'global')
+  assert.equal(conditionScope(a, 'toolUsage', config), 'global')
   assert.equal(conditionScope(a, 'track:key', config), conditionScope(b, 'track:key', config))
   assert.notEqual(conditionScope(a, 'track:key', config), conditionScope(c, 'track:key', config))
   assert.equal(conditionScope(a, 'track:session', config), 'session:s1')

@@ -40,7 +40,7 @@ dsh plugin --profile desktop add github:Dingyu0306/dsh-hone
 - **碎片发育**：碎片写入 `FRAGMENTS.jsonl`，有稳定 id 和召回计数；`recall` 只累计当页返回的条目。池子接近阈值时发一条事件提醒，到期清理按「上次召回」而不是创建时间计算。归纳和落位仍由模型读原文后判断。
 - **重复工作候选**：程序从 `pwsh` / 脚本 / `run_py` 账本按形状计数，达阈值时只发**一条 digest**，让模型 `recall target=work` 看多个原文样本后裁决。`rejected` 是终态：同形再次累计不再提醒，历史仍可查。
 - **失败账本与提醒**：失败计数与 `lastFailure` 窗口只用来触发「同工具、同错误码先失败多次再成功」的定向回顾；aborted 不算。不靠猜输出文本判断失败。
-- **使用信号**：`TOOL_USAGE.jsonl` 记录每工具调用成功/失败次数；`recall target=tools` 可查。历史调用不会自动回填。
+- **工具面用量**：`TOOL_USAGE.jsonl` 记录当前注册的每个工具（未调用也记 0 次）及成功/失败/中止次数；`recall target=tools` 可查。登记满 `toolUsageReviewDays`（默认 1 天）且总次数 ≤ `toolUsageLowCalls`（默认 1）的候选会触发一次事件提醒：先重读 `recall target=tools`，把工具名、次数、用途报给用户，并用 `ask_user` 请示是否移出工具面；未获同意不会改。历史调用不回填。
 - **跨会话反馈**：`action=feedback` 把报告写入 `FEEDBACK.jsonl` 并投给 `FEEDBACK_TARGET.txt` 指向的维护会话。同一来源在 500ms 窗口内的多条反馈合成一条 digest，逐条保留 id 与正文，只 `prompt` 一次。
 - **默认本地**：所有账本都是 `$DSH_HOME/hone` 下的本地文件；插件不自行联网。跨会话反馈也走本机 DSH 的 session controller。
 

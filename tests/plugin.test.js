@@ -128,6 +128,33 @@ test('tools/result feeds the per-tool usage ledger', () => {
   }
 })
 
+test('tools/result records the whole registered roster and triggers a low-use review', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hone-plugin-roster-'))
+  try {
+    const { ctx, state } = mockCtx()
+    apply(ctx, { memoryDir: dir, toolUsageReviewDays: 0, toolUsageLowCalls: 0 })
+    ctx.tools.getAll = () => [{ name: 'grep' }, { name: 'never' }]
+    const injected = []
+    const agent = {
+      id: 'usage-b',
+      session: { header: { cwd: 'D:/p' } },
+      inject(message) { injected.push(message) },
+    }
+    state.listeners['tools/result'](
+      { name: 'grep', agent, arguments: {}, signal: { aborted: false } },
+      { isError: false, value: {} },
+    )
+    const rows = new ToolUsageStore(dir).list()
+    assert.deepEqual(rows.map((row) => [row.tool, row.count]), [['grep', 1], ['never', 0]])
+    assert.equal(injected.length, 1)
+    const text = injected[0].content.map((block) => block.text).join('\n')
+    assert.ok(text.includes('工具使用：有登记后很少使用的工具'))
+    assert.ok(text.includes('ask_user'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('turn-stopping asks for queued key memory and writes only after approval', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'hone-plugin-key-'))
   try {
