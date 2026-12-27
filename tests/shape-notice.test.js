@@ -46,8 +46,8 @@ test('shape ledgers report capacity pressure for pwsh and handwritten python (ru
     const conditions = collectConditions({ config, pwsh, scripts, agent, keys })
     assert.deepEqual(conditions.map((c) => c.key).sort(), ['pwsh', 'scripts'])
     const text = renderAttention({ conditions, locale: 'zh' }).text
-    assert.ok(text.includes('手写 pwsh 使用形状账本已满'))
-    assert.ok(text.includes('手写 py 使用形状账本（run_py / python -c / .py 脚本）已满'))
+    assert.ok(text.includes('手写 pwsh 使用形状：账本已满'))
+    assert.ok(text.includes('手写 py 使用形状（run_py / python -c / .py 脚本）：账本已满'))
     assert.ok(text.includes('memory recall target=pwsh'))
     assert.ok(text.includes('memory recall target=scripts'))
   } finally {
@@ -69,7 +69,7 @@ test('run_py inline calls land in the script ledger and a full ledger notifies t
     assert.equal(env.scripts.read().length, 3)
     assert.equal(agent.injected.length, 1)
     const text = agent.injected[0].content[0].text
-    assert.ok(text.includes('手写 py 使用形状账本'), text)
+    assert.ok(text.includes('手写 py 使用形状'), text)
     assert.ok(text.includes('run_py'))
     assert.ok(env.scripts.read().every((row) => row.lastCommand === 'run_py'), 'run_py is recorded as its own command source')
   } finally {
@@ -86,6 +86,36 @@ test('repeated run_py inline code surfaces through the work digest, which names 
     assert.equal(agent.injected.length, 1)
     const text = agent.injected[0].content[0].text
     assert.ok(text.includes('重复工作候选：触发候选条件（来自 pwsh 命令形状、.py 脚本文件、run_py / python -c 内联代码）'), text)
+  } finally {
+    rmSync(env.dir, { recursive: true, force: true })
+  }
+})
+
+test('daily handwritten volume triggers the shape notice even when the ledger is far from full', () => {
+  const env = makeEnv({ scriptsLimit: 100, scriptsDailyRuns: 3, pwshDailyRuns: 3 })
+  try {
+    const agent = makeAgent()
+    env.state.listeners['agent/created']({ agent })
+    for (const code of ['print(1)', 'print(2)']) env.state.listeners['tools/result'](execOf(agent, 'run_py', { code }), ok)
+    assert.equal(agent.injected.length, 0, 'below the daily threshold is quiet')
+    env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print(3)' }), ok)
+    assert.equal(agent.injected.length, 1)
+    assert.ok(agent.injected[0].content[0].text.includes('手写 py 使用形状'))
+    assert.ok(agent.injected[0].content[0].text.includes('今天的手写 py 调用量超过每日阈值'))
+  } finally {
+    rmSync(env.dir, { recursive: true, force: true })
+  }
+})
+
+test('recall target=scripts reports today’s run_py volume and the ledger fill', async () => {
+  const env = makeEnv({ scriptsLimit: 100, scriptsDailyRuns: 100 })
+  try {
+    const agent = makeAgent()
+    for (const code of ['print(1)', 'print(2)', 'print(3)']) env.state.listeners['tools/result'](execOf(agent, 'run_py', { code }), ok)
+    const out = await env.state.tool.execute({ action: 'recall', target: 'scripts' }, { agent, signal: { aborted: false } })
+    assert.equal(out.ok, true, out.message)
+    assert.ok(out.message.includes('今日手写 py（run_py / python -c / .py）已记录 3 次'), out.message)
+    assert.ok(out.message.includes('账本 3/100 条'))
   } finally {
     rmSync(env.dir, { recursive: true, force: true })
   }
