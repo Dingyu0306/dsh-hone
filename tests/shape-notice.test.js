@@ -127,7 +127,8 @@ test('recall target=scripts reports today’s run_py volume and the retained jou
     const out = await env.state.tool.execute({ action: 'recall', target: 'scripts' }, { agent, signal: { aborted: false } })
     assert.equal(out.ok, true, out.message)
     assert.ok(out.message.includes('今日手写 py（run_py / python -c / .py）已记录 3 次'), out.message)
-    assert.ok(out.message.includes('保留近 14 天原始样本共 3 条'))
+    assert.ok(out.message.includes('原始样本共 3 条'))
+    assert.ok(out.message.includes('不自动清理'))
   } finally {
     rmSync(env.dir, { recursive: true, force: true })
   }

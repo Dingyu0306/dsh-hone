@@ -86,3 +86,21 @@ test('pwsh results are recorded raw; failures, python work and non-pwsh calls ar
     rmSync(env.dir, { recursive: true, force: true })
   }
 })
+
+test('default retention is 0: old day shards are never auto-pruned, only memory forget removes rows', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hone-pwsh-keep-'))
+  try {
+    const store = new PwshStore(dir)
+    assert.equal(store.retentionDays, 0)
+    mkdirSync(store.dir, { recursive: true })
+    writeFileSync(store.fileOf(dayOffset(-400)), `${JSON.stringify({ time: new Date().toISOString(), cwd: CWD, command: 'Get-VeryOld' })}\n`, 'utf8')
+    store.record({ command: 'Get-Date', cwd: CWD })
+    assert.equal(store.list({ filter: 'Get-VeryOld' }).length, 1, '400-day-old shard is still there — no automatic cleanup')
+    store.trim()
+    assert.equal(store.list({ filter: 'Get-VeryOld' }).length, 1, 'trim() with retention 0 is a no-op')
+    store.forget('Get-VeryOld')
+    assert.equal(store.list({ filter: 'Get-VeryOld' }).length, 0, 'only an explicit forget removes it')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

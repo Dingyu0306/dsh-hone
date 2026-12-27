@@ -34,6 +34,8 @@ dsh plugin --profile desktop add github:Dingyu0306/dsh-hone
 
 `recall target=fragments` 默认只返回紧凑索引（`#N [f-id] [tag] [kind] 日期 · 召回次数 · 截短现象`）。全文用 `ids=<f-id,…>` / `id=<f-id>` 或 `detail=full` 取；支持 `tag`、`kind`、`since`、`until`、`filter` 筛选。碎片有永久 `f-` id，`#N` 只是本次位置。
 
+> **不自动清理**：`fragmentTtlDays` 默认 0（碎片永不过期）、`shapeRetentionDays` 默认 0（流水永不按天删）、`SIGNALS.jsonl` 默认不设上限。记忆只会在 AI 整理后显式 `forget` 时变短。
+
 ## 提示词耦合：记忆使用规约
 
 dsh-hone 把提示词当成系统的一部分来维护，而不是只给工具配几句参数说明：
@@ -67,7 +69,7 @@ dsh-hone 把提示词当成系统的一部分来维护，而不是只给工具�
 - **碎片发育**：碎片写入 `FRAGMENTS.jsonl`，有稳定 id 和召回计数；`recall` 只累计当页返回的条目。池子接近阈值时发一条事件提醒，到期清理按「上次召回」而不是创建时间计算。归纳和落位仍由模型读原文后判断。
 - **重复工作判断（LLM 的活）**：程序不再从计数里猜「重复」——相似性靠语义分析。它只把每次手写 pwsh / py 原样记进按天分片的 `PWSH/YYYY-MM-DD.jsonl` / `SCRIPTS/YYYY-MM-DD.jsonl` 并按天计数；当日调用量超阈值时提醒，由模型 `recall target=pwsh|scripts` 读原始样本后自己归类，用 `action=work state=proposed content=…` 写下提案，再 `accepted / built / rejected`。
 - **失败账本与提醒**：失败计数与 `lastFailure` 窗口只用来触发「同工具、同错误码先失败多次再成功」的定向回顾；aborted 不算。不靠猜输出文本判断失败。
-- **使用形状流水（pwsh / py）+ 每日用量计数 + 按天保留**：`PWSH/<day>.jsonl` 每次 pwsh 调用原样一条（命令截断）；`SCRIPTS/<day>.jsonl` 每次手写 py 原样一条（`run_py` 内联/文件、`python -c`、`python x.py`；`kind: inline|script`、`command` 记来源工具）；**不做指纹归并、不算 runs、不做形状归一化**——相似性只由 LLM 判断。流水按本地日分片、保留 `shapeRetentionDays`（默认 14）天：**过了当天不会丢**，次日可用 `recall target=pwsh|scripts since=YYYY-MM-DD [until=…]` 回看并补做语义归类，超期才按天整片清掉。`SHAPE_USAGE.json` 记每日用量 `{days: {"YYYY-MM-DD": {py, pwsh}}}`（保留 14 天）。提醒触发只看每日阈值：`pwshDailyRuns`(500) / `scriptsDailyRuns`(100)；`recall` 第一行报「今日已记录 N 次；保留近 14 天原始样本共 M 条（最早某天）」。
+- **使用形状流水（pwsh / py）+ 每日用量计数（默认不清理）**：`PWSH/<day>.jsonl` 每次 pwsh 调用原样一条（命令截断）；`SCRIPTS/<day>.jsonl` 每次手写 py 原样一条（`run_py` 内联/文件、`python -c`、`python x.py`；`kind: inline|script`、`command` 记来源工具）；不做指纹归并、不算 runs、不做形状归一化——相似性只由 LLM 判断。流水按本地日分片，`shapeRetentionDays` 默认 **0 = 永不自动清理**；只有 AI/用户显式 `memory forget target=pwsh|scripts filter=…` 才会删行。`SHAPE_USAGE.json` 记每日用量（天数不自动裁剪）。提醒只看每日阈值 `pwshDailyRuns`(500) / `scriptsDailyRuns`(100)；`recall` 第一行报「今日已记录 N 次；原始样本共 M 条（最早某天），不自动清理」，并支持 `since=YYYY-MM-DD` / `until=…` 回看某天。
 - **工具面用量**：`TOOL_USAGE.jsonl` 记录当前注册的每个工具（未调用也记 0 次）及成功/失败/中止次数；`recall target=tools` 可查。登记满 `toolUsageReviewDays`（默认 1 天）且总次数 ≤ `toolUsageLowCalls`（默认 1）的候选会触发一次事件提醒：先重读 `recall target=tools`，把工具名、次数、用途报给用户，并用 `ask_user` 请示是否移出工具面；未获同意不会改。历史调用不回填。
 - **跨会话反馈**：`action=feedback` 把报告写入 `FEEDBACK.jsonl` 并投给 `FEEDBACK_TARGET.txt` 指向的维护会话。同一来源在 500ms 窗口内的多条反馈合成一条 digest，逐条保留 id 与正文，只 `prompt` 一次。
 - **默认本地**：所有账本都是 `$DSH_HOME/hone` 下的本地文件；插件不自行联网。跨会话反馈也走本机 DSH 的 session controller。

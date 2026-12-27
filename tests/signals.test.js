@@ -131,3 +131,16 @@ test('session event hooks: compaction, interruption, praise and scold become sig
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('automatic cleanup is off by default: unbounded signals, fragment TTL 0, journal retention 0', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hone-nodefaultclean-'))
+  try {
+    const store = new SignalStore(dir)
+    assert.equal(store.limit, Infinity)
+    const cfg = resolveConfig({ memoryDir: dir })
+    assert.equal(cfg.fragmentTtlDays, 0)
+    assert.equal(cfg.shapeRetentionDays, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
