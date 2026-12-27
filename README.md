@@ -30,7 +30,7 @@ dsh plugin --profile desktop add github:Dingyu0306/dsh-hone
 | `work` | 把「重复工作」候选标成 proposed / accepted / built / rejected |
 | `feedback` | 把 dsh-hone 自己的问题交给配置的维护会话 |
 
-稳定轨有 `memory`、`user`、`key`、`session`、`facts`；程序维护的只读轨有 `fragments`、`failures`、`scripts`、`pwsh`、`artifacts`、`work`、`tools`。
+稳定轨有 `memory`、`user`、`key`、`session`、`facts`；程序维护的只读轨有 `fragments`、`failures`、`scripts`、`pwsh`、`artifacts`、`work`、`tools`、`signals`。
 
 `recall target=fragments` 默认只返回紧凑索引（`#N [f-id] [tag] [kind] 日期 · 召回次数 · 截短现象`）。全文用 `ids=<f-id,…>` / `id=<f-id>` 或 `detail=full` 取；支持 `tag`、`kind`、`since`、`until`、`filter` 筛选。碎片有永久 `f-` id，`#N` 只是本次位置。
 
@@ -43,6 +43,19 @@ dsh-hone 把提示词当成系统的一部分来维护，而不是只给工具�
 - **返回即提示**：`recall target=fragments` 的结果附带「记碎片写法」；空结果附「不要换词再猜」的停手提示；`remember` 成功提示同 tag 条数与合并/升格门槛。
 - **节奏提醒**：连续 30 次工具调用没记过碎片、或一回合 ≥12 次调用后收尾时，附一条 `hintFragmentsDue`。
 - 这些文案集中在 `lib/i18n.js`（中英双语），改动后重启 DSH 生效，测试覆盖了契约、告警与提示词要点。
+
+## 自动化信号 hooks（`SIGNALS.jsonl`）
+
+插件监听 DSH 的原生会话事件，把「值得事后提炼的时刻」自动记进 `SIGNALS.jsonl`（`memory recall target=signals`，可用 `filter=` 按 kind 筛），并给模型 `agent.inject()` 一条一行提醒（`inject` 不会唤醒空闲的 driver，提醒会等到下一个真实回合）：
+
+| 触发（session/event） | kind | 自动记录 | 提醒 |
+| --- | --- | --- | --- |
+| `compaction/summary` + `compaction/end`（无 error） | `compact` | 摘要摘录、被压缩 token 数、模型 | 压缩完提醒把可复用教训 `remember target=fragments`、产品状态 `remember facts` |
+| `turn/end` 且 `reason.kind` 为 `aborted` / `interrupted` | `interrupted` | 回合号 | 下次工作前提醒：方向错了就把判据记下来（fragments / user），按用户最新的话继续 |
+| `feedback/message-put`（rating positive/negative） | `praised` / `scolded` | 备注、类别 | 认可→记可复用的方法/判据；否定→记被纠正的判据 |
+| `user/message` 且 `source.kind=user` | `praised` / `scolded` | 用户原话节选、命中词 | 保守关键词判定：明确否定词（「不对」「错了」「谁让你」「别乱」…）判 scolded；≤24 字的短认可（「可以」「好的」「对，就是这样」…）判 praised；其余忽略 |
+
+子 agent 会话不记也不提醒；dsh-hone 自己的 notice / runtime-context 等合成 user 消息不参与分类。
 
 ## 机制面
 
