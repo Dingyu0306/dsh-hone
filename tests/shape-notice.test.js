@@ -71,21 +71,33 @@ test('run_py inline calls land in the script ledger and a full ledger notifies t
     const text = agent.injected[0].content[0].text
     assert.ok(text.includes('手写 py 使用形状'), text)
     assert.ok(text.includes('run_py'))
-    assert.ok(env.scripts.read().every((row) => row.lastCommand === 'run_py'), 'run_py is recorded as its own command source')
+    assert.ok(env.scripts.read().every((row) => row.command === 'run_py'), 'run_py is recorded as the command source on each raw row')
   } finally {
     rmSync(env.dir, { recursive: true, force: true })
   }
 })
 
-test('repeated run_py inline code surfaces through the work digest, which names run_py', () => {
+test('repeated identical run_py code stays raw rows; the LLM (not the code) decides it is repeated work', async () => {
   const env = makeEnv({ scriptsLimit: 100 })
   try {
     const agent = makeAgent()
     env.state.listeners['agent/created']({ agent })
-    for (let i = 0; i < 2; i++) env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print("same")' }), ok)
-    assert.equal(agent.injected.length, 1)
-    const text = agent.injected[0].content[0].text
-    assert.ok(text.includes('重复工作候选：触发候选条件（来自 pwsh 命令形状、.py 脚本文件、run_py / python -c 内联代码）'), text)
+    for (let i = 0; i < 5; i++) env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print("same")' }), ok)
+    assert.equal(env.scripts.count(), 5, 'every call is its own raw row — no fingerprint merge')
+    assert.equal(agent.injected.length, 0, 'five identical snippets never raise a code-made work notice')
+
+    const recalled = await env.state.tool.execute({ action: 'recall', target: 'scripts' }, { agent, signal: { aborted: false } })
+    assert.equal(recalled.entries.length, 5)
+    assert.ok(recalled.entries[0].includes('[run_py]'), 'each sample names its source tool')
+
+    const verdict = await env.state.tool.execute(
+      { action: 'work', state: 'proposed', content: '反复跑同一条 print("same") 分析：可沉淀成脚本' },
+      { agent, signal: { aborted: false } },
+    )
+    assert.equal(verdict.ok, true, verdict.message)
+    const listed = await env.state.tool.execute({ action: 'recall', target: 'work' }, { agent, signal: { aborted: false } })
+    assert.equal(listed.entries.length, 1)
+    assert.ok(listed.entries[0].includes('print("same")'))
   } finally {
     rmSync(env.dir, { recursive: true, force: true })
   }

@@ -8,7 +8,7 @@ import { MemoryStore, entryIdFor } from '../lib/store.js'
 import { PwshStore } from '../lib/pwsh.js'
 import { ScriptStore } from '../lib/scripts.js'
 import { FragmentPool } from '../lib/fragments.js'
-import { workId } from '../lib/work.js'
+import { WorkStore } from '../lib/work.js'
 
 const CWD = 'D:/p'
 
@@ -99,8 +99,6 @@ test('multiple conditions are combined into one brief notice', () => {
   try {
     for (const text of ['one', 'two', 'three']) env.store.add('memory', text)
     for (let i = 0; i < 3; i++) env.pool.append({ phenomenon: `p${i}`, condition: 'c', tag: 't', kind: 'method', cwd: CWD })
-    env.pwsh.record({ command: 'node --test "a.js"', cwd: CWD })
-    env.pwsh.record({ command: 'node --test "b.js"', cwd: CWD })
     const agent = makeAgent()
     env.state.listeners['agent/created']({ agent })
     assert.equal(agent.injected.length, 1)
@@ -108,8 +106,6 @@ test('multiple conditions are combined into one brief notice', () => {
     assert.ok(text.includes('条件触发（事件提醒）'))
     assert.ok(text.includes('- 长期记忆：触发容量条件'))
     assert.ok(text.includes('- 碎片池：触发阈值条件'))
-    assert.ok(text.includes('- 重复工作候选：'))
-    assert.ok(text.includes('memory recall target=work'))
     assert.ok(text.includes('hone:protocol'))
     assert.ok(text.includes('这是触发事件，不是当前状态'))
     assert.ok(text.includes('只有当次结果算数'))
@@ -142,54 +138,60 @@ test('resolved conditions clear, so a later crossing can notify again', async ()
   }
 })
 
-test('coverage condition fires as soon as a shape crosses the threshold', () => {
-  const env = makeEnv()
+test('raw script journal at capacity fires the shape notice once per scope', () => {
+  const env = makeEnv({ scriptsLimit: 2 })
   try {
     const agent = makeAgent()
     env.state.listeners['agent/created']({ agent })
     assert.equal(agent.injected.length, 0)
-    env.state.listeners['tools/result'](execOf(agent, 'pwsh', { command: 'node --test "a.js"' }), ok)
-    assert.equal(agent.injected.length, 0, 'one run is not a candidate yet')
-    env.state.listeners['tools/result'](execOf(agent, 'pwsh', { command: 'node --test "b.js"' }), ok)
+    env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print(1)' }), ok)
+    assert.equal(agent.injected.length, 0, 'journal is not full yet')
+    env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print(2)' }), ok)
     assert.equal(agent.injected.length, 1)
     const text = agent.injected[0].content[0].text
-    assert.ok(text.includes('重复工作候选：'))
-    assert.ok(text.includes('memory recall target=work'))
-    assert.ok(!text.includes('×2'))
-    assert.equal(new PwshStore(env.dir).count(), 1)
-    // further repeats in the same agent do not repeat the notice
-    env.state.listeners['tools/result'](execOf(agent, 'pwsh', { command: 'node --test "c.js"' }), ok)
-    assert.equal(agent.injected.length, 1)
+    assert.ok(text.includes('手写 py 使用形状'))
+    assert.ok(text.includes('memory recall target=scripts'))
+    assert.ok(text.includes('语义'))
+    assert.equal(new ScriptStore(env.dir).count(), 2, 'each run_py call is its own raw row')
+    env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print(3)' }), ok)
+    assert.equal(agent.injected.length, 1, 'same agent keeps the claim')
   } finally {
     cleanup(env.dir)
   }
 })
 
-test('rejected work stays quiet after re-accumulating; a new work item still notifies', async () => {
+test('work decisions are LLM-authored; code never proposes candidates from counts', async () => {
   const env = makeEnv()
   try {
     const agent = makeAgent()
     env.state.listeners['agent/created']({ agent })
-    for (const name of ['a.js', 'b.js']) {
+    for (const name of ['a.js', 'b.js', 'c.js', 'd.js', 'e.js']) {
       env.state.listeners['tools/result'](execOf(agent, 'pwsh', { command: `node --test "${name}"` }), ok)
     }
-    assert.equal(agent.injected.length, 1)
+    assert.equal(agent.injected.length, 0, 'repeated similar pwsh calls never become a code-side work candidate')
 
-    const id = workId('pwsh', 'node --test ""')
-    const answer = await env.tool.execute({ action: 'work', id, state: 'rejected' }, { agent, signal: { aborted: false } })
-    assert.equal(answer.ok, true, answer.message)
-    env.state.listeners['tools/result'](execOf(agent, 'memory', { action: 'work', target: 'work' }), ok)
+    const created = await env.tool.execute(
+      { action: 'work', state: 'proposed', content: '批量跑 node --test 是同一类工作，可做成 test-runner 工具' },
+      { agent, signal: { aborted: false } },
+    )
+    assert.equal(created.ok, true, created.message)
+    const id = /\[(w-[0-9a-f]{8})\]/.exec(created.message)?.[1]
+    assert.ok(id, 'proposal creates an id from its content')
+    const rec = new WorkStore(env.dir).find(id)
+    assert.equal(rec.state, 'proposed')
+    assert.equal(rec.source, 'llm')
 
-    // Enough again to rebuild the same candidate: still rejected, so no new interruption.
-    env.state.listeners['tools/result'](execOf(agent, 'pwsh', { command: 'node --test "c.js"' }), ok)
-    env.state.listeners['tools/result'](execOf(agent, 'pwsh', { command: 'node --test "d.js"' }), ok)
-    assert.equal(agent.injected.length, 1, 'a rejected signature does not re-alert')
+    const recalled = await env.tool.execute({ action: 'recall', target: 'work' }, { agent, signal: { aborted: false } })
+    assert.equal(recalled.entries.length, 1)
+    assert.ok(recalled.entries[0].includes(id))
 
-    env.state.listeners['tools/result'](execOf(agent, 'pwsh', { command: 'Get-Date' }), ok)
-    assert.equal(agent.injected.length, 1)
-    env.state.listeners['tools/result'](execOf(agent, 'pwsh', { command: 'Get-Date' }), ok)
-    assert.equal(agent.injected.length, 2, 'a different open work item is fresh again')
-    assert.ok(agent.injected[1].content[0].text.includes('重复工作候选'))
+    const rejected = await env.tool.execute({ action: 'work', id, state: 'rejected' }, { agent, signal: { aborted: false } })
+    assert.equal(rejected.ok, true, rejected.message)
+    assert.equal(new WorkStore(env.dir).find(id).state, 'rejected')
+
+    const needsId = await env.tool.execute({ action: 'work', state: 'accepted' }, { agent, signal: { aborted: false } })
+    assert.equal(needsId.ok, false)
+    assert.equal(agent.injected.length, 0, 'work decisions never trigger code-made notices')
   } finally {
     cleanup(env.dir)
   }
@@ -263,8 +265,8 @@ test('subagents are recorded but never receive attention messages or hints', () 
     env.state.listeners['tools/result'](execOf(child, 'read', {}), err)
     env.state.listeners['tools/result'](execOf(child, 'read', {}), ok)
     assert.equal(child.injected.length, 0)
-    // the ledger still learned from the child's calls
-    assert.equal(new PwshStore(env.dir).count(), 1)
+    // the journal still records the child's raw calls (two calls = two rows; no code-side grouping)
+    assert.equal(new PwshStore(env.dir).count(), 2)
   } finally {
     cleanup(env.dir)
   }
@@ -297,20 +299,11 @@ test('a shared condition is claimed once across sessions, and a disposed claim c
   }
 })
 
-test('session start prunes ghost script rows automatically', () => {
+test('legacy aggregated script rows are ignored on read', () => {
   const env = makeEnv()
   try {
-    const alive = join(env.dir, 'alive.py')
-    writeFileSync(alive, 'print(1)', 'utf8')
-    env.scripts.record({ path: alive, cwd: CWD, content: 'print(1)' })
-    env.scripts.record({ path: join(env.dir, 'ghost.py'), cwd: CWD, content: 'print(2)' })
-    assert.equal(env.scripts.count(), 2)
-    const agent = makeAgent()
-    env.state.listeners['agent/created']({ agent })
-    assert.equal(env.scripts.count(), 1)
-    assert.equal(env.scripts.read()[0].path, alive)
-    // coverage is still under limit (1 <= 100), so no notice is needed off this alone
-    assert.ok(agent.injected.every((message) => !message.content[0].text.includes('py 手写场景')))
+    writeFileSync(join(env.dir, 'SCRIPTS.jsonl'), `${JSON.stringify({ kind: 'inline', key: 'abc', runs: 3, excerpt: 'old' })}\n`, 'utf8')
+    assert.equal(env.scripts.count(), 0, 'rows without a time field are legacy and ignored')
   } finally {
     cleanup(env.dir)
   }

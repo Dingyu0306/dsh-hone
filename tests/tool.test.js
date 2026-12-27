@@ -556,23 +556,26 @@ test('forget tracks deletes by id, all-or-nothing, and validates placement files
   }
 })
 
-test('recall and forget for the program ledgers', async () => {
+test('recall and forget for the raw program journals', async () => {
   const ctx = setup()
   try {
     ctx.pwsh.record({ command: 'node --test "a.js"', cwd: 'D:/p' })
     ctx.pwsh.record({ command: 'node --test "b.js"', cwd: 'D:/p' })
-    ctx.scripts.record({ path: 'D:/p/a.py', cwd: 'D:/p', content: 'print(1)' })
+    ctx.scripts.recordRun({ path: 'D:/p/a.py', cwd: 'D:/p', command: 'python a.py' })
     ctx.failures.record({ tool: 'bash', code: 'EACCES', message: 'denied' })
 
     const pwsh = await call(ctx, { action: 'recall', target: 'pwsh' })
     assert.equal(pwsh.ok, true)
-    assert.ok(pwsh.entries.some((line) => line.includes('×2 node --test ""')))
-    assert.ok(pwsh.message.includes('覆盖度判法'))
-    assert.ok(pwsh.message.includes('能否升格成项目工具/脚本'))
+    assert.equal(pwsh.entries.length, 2, 'one raw row per call, no shape merging')
+    assert.ok(pwsh.entries[0].includes('node --test "b.js"'), 'newest first')
+    assert.ok(pwsh.message.includes('pwsh 原始命令流水'))
+    assert.ok(pwsh.message.includes('语义'))
     assert.ok(pwsh.message.includes('llm-tool-interface-tuning'), 'ledger recall points at the tool-interface skill')
     const scripts = await call(ctx, { action: 'recall', target: 'scripts' })
     assert.equal(scripts.entries.length, 1)
     assert.ok(scripts.entries[0].includes('a.py'))
+    assert.ok(scripts.entries[0].includes('[python]'))
+    assert.ok(scripts.message.includes('手写 py 原始流水'))
     const failures = await call(ctx, { action: 'recall', target: 'failures' })
     assert.equal(failures.entries.length, 1)
     assert.ok(failures.entries[0].includes('[bash]'))

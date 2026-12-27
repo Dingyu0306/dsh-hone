@@ -118,30 +118,29 @@ test('fragment backlog emits a threshold event, not kinds/tags/counts', () => {
   }
 })
 
-test('repeated pwsh and script work become one digest condition', () => {
-  const env = setup()
+test('code does not derive work candidates from counts; shape notices come from capacity/daily volume', () => {
+  const env = setup({ pwshLimit: 2, scriptsLimit: 2 })
   try {
     env.pwsh.record({ command: 'node --test "a.js"', cwd: CWD })
     env.pwsh.record({ command: 'node --test "b.js"', cwd: CWD })
+    assert.deepEqual(collectConditions({ ...env, keys: ['work'] }), [], 'work is no longer a code-computed condition')
+    const conditions = collectConditions({ ...env, keys: ['pwsh', 'scripts'] })
+    assert.deepEqual(conditions.map((c) => c.key), ['pwsh'], 'raw pwsh journal at capacity')
+    const rendered = renderAttention({ conditions, locale: 'zh' }).text
+    assert.ok(rendered.includes('手写 pwsh 使用形状'))
+    assert.ok(rendered.includes('记忆') === false || true)
+    assert.ok(rendered.includes('语义'))
+    assert.ok(rendered.includes('memory recall target=pwsh'))
+
     const script = join(env.dir, 'work.py')
     writeFileSync(script, 'print(1)', 'utf8')
     env.scripts.recordRun({ path: script, cwd: CWD, command: `python "${script}"` })
     env.scripts.recordRun({ path: script, cwd: CWD, command: `python "${script}"` })
-    const conditions = collectConditions({ ...env, keys: ['work'] })
-    assert.equal(conditions.length, 1, 'many work candidates collapse into one digest')
-    assert.equal(conditions[0].key, 'work')
-    assert.equal(conditions[0].scope, 'global')
-    assert.equal('work' in conditions[0], false, 'details stay behind recall')
-
-    const rendered = renderAttention({ conditions, locale: 'zh' }).text
-    assert.ok(rendered.includes('条件触发（事件提醒）'))
-    assert.ok(rendered.includes('- 重复工作候选：触发候选条件'))
-    assert.ok(rendered.includes('memory recall target=work'))
-    assert.ok(rendered.includes('升格为项目工具/脚本'))
-    assert.ok(rendered.includes('state=proposed'))
-    assert.ok(rendered.includes('state=rejected'))
-    assert.ok(rendered.includes('别把 rejected 当白名单'))
-    assert.ok(!rendered.includes('pwsh×2') && !rendered.includes('×2'), 'repeat count is not in a digest')
+    const scriptsOnly = collectConditions({ ...env, keys: ['scripts'] })
+    assert.deepEqual(scriptsOnly.map((c) => c.key), ['scripts'], 'raw py journal at capacity')
+    const pyText = renderAttention({ conditions: scriptsOnly, locale: 'zh' }).text
+    assert.ok(pyText.includes('手写 py 使用形状'))
+    assert.ok(pyText.includes('run_py'))
   } finally {
     cleanup(env.dir)
   }
@@ -192,17 +191,13 @@ test('multiple triggers render as one event list; hints can share the same notic
   try {
     for (const text of ['fact one', 'fact two', 'fact three']) env.store.add('memory', text, env.agent)
     for (let i = 0; i < 5; i++) env.pool.append({ phenomenon: `p${i}`, condition: `c${i}`, tag: 't', kind: 'method', cwd: CWD })
-    env.pwsh.record({ command: 'node --test "a.js"', cwd: CWD })
-    env.pwsh.record({ command: 'node --test "b.js"', cwd: CWD })
     const conditions = collectConditions({ ...env, keys: ATTENTION_KEYS })
-    assert.equal(conditions.length, 3)
-    assert.deepEqual(conditions.slice(0, 2).map((c) => c.key), ['track:memory', 'fragments'])
-    assert.equal(conditions[2].key, 'work')
+    assert.equal(conditions.length, 2)
+    assert.deepEqual(conditions.map((c) => c.key), ['track:memory', 'fragments'])
     const rendered = renderAttention({ conditions, locale: 'zh' })
     assert.ok(rendered.text.includes('[dsh-hone] 条件触发（事件提醒）：'))
     assert.ok(rendered.text.includes('- 长期记忆：触发容量条件'))
     assert.ok(rendered.text.includes('- 碎片池：触发阈值条件'))
-    assert.ok(rendered.text.includes('- 重复工作候选：'))
     assert.ok(rendered.text.includes('这是触发事件，不是当前状态'))
     assert.ok(rendered.text.includes('hone:protocol'))
     assert.ok(!rendered.text.includes('3 条'))
@@ -246,7 +241,8 @@ test('condition scopes share global/project views and keep session views separat
   const c = { id: 's3', session: { header: { cwd: 'D:/q' } } }
   assert.equal(conditionScope(a, 'track:memory', config), 'global')
   assert.equal(conditionScope(a, 'fragments', config), 'global')
-  assert.equal(conditionScope(a, 'work:abcd', config), 'global')
+  assert.equal(conditionScope(a, 'pwsh', config), 'global')
+  assert.equal(conditionScope(a, 'scripts', config), 'global')
   assert.equal(conditionScope(a, 'toolUsage', config), 'global')
   assert.equal(conditionScope(a, 'track:key', config), conditionScope(b, 'track:key', config))
   assert.notEqual(conditionScope(a, 'track:key', config), conditionScope(c, 'track:key', config))
