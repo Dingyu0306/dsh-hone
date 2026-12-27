@@ -57,6 +57,10 @@ dsh-hone 把提示词当成系统的一部分来维护，而不是只给工具�
 
 子 agent 会话不记也不提醒；dsh-hone 自己的 notice / runtime-context 等合成 user 消息不参与分类。
 
+### compact 时顺手提炼（自动、无感）
+
+`compaction/end`（无 error）时，除了记信号和提醒，hook 还会拿刚生成的 checkpoint 摘录用**同一个 provider/model** 再跑一次很小的提炼调用（`purpose: 'dsh-hone-memory-extract'`，`maxTokens: 900`）：要求模型只输出 `{"fragments":[{"phenomenon","condition","tag","kind"}],"facts":[{"tag","content"}]}`（最多 3 条碎片 + 2 条 facts）。返回经校验、按 tag 去重后直接写入 `FRAGMENTS.jsonl` 和 `facts` 轨；摘要不足 80 字、调用失败、输出无法解析时静默跳过。工作 agent 不占回合、不调工具、也看不到这次调用。配置项 `compactionExtract: false` 可关闭。
+
 ## 机制面
 
 - **固定快照**：把会长期影响判断的稳定轨按「会话 → 项目 key → 全局 memory → user」的次序放入 system prompt context。条目多时由 `progressiveDisclosure` 选择摘要或全文，快照有硬上限。
