@@ -10,6 +10,7 @@ import { ScriptStore } from '../lib/scripts.js'
 import { PwshStore } from '../lib/pwsh.js'
 import { resolveConfig } from '../lib/config.js'
 import { ToolUsageStore } from '../lib/tool-usage.js'
+import { ShapeUsageStore } from '../lib/shape-usage.js'
 import {
   ATTENTION_KEYS, collectConditions, conditionScope, formatArtifacts, isSubagent, renderAttention,
 } from '../lib/attention.js'
@@ -118,31 +119,33 @@ test('fragment backlog emits a threshold event, not kinds/tags/counts', () => {
   }
 })
 
-test('code does not derive work candidates from counts; shape notices come from capacity/daily volume', () => {
-  const env = setup({ pwshLimit: 2, scriptsLimit: 2 })
+test('code does not derive work candidates from counts; shape notices come from today’s usage volume', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hone-attn-shape-'))
   try {
+    const config = resolveConfig({ memoryDir: dir, branchFilter: false, pwshDailyRuns: 2, scriptsDailyRuns: 2 })
+    const shapeUsage = new ShapeUsageStore(dir)
+    const env = { config, shapeUsage, pwsh: new PwshStore(dir), scripts: new ScriptStore(dir), agent: { session: { header: { cwd: CWD } } } }
     env.pwsh.record({ command: 'node --test "a.js"', cwd: CWD })
     env.pwsh.record({ command: 'node --test "b.js"', cwd: CWD })
     assert.deepEqual(collectConditions({ ...env, keys: ['work'] }), [], 'work is no longer a code-computed condition')
-    const conditions = collectConditions({ ...env, keys: ['pwsh', 'scripts'] })
-    assert.deepEqual(conditions.map((c) => c.key), ['pwsh'], 'raw pwsh journal at capacity')
-    const rendered = renderAttention({ conditions, locale: 'zh' }).text
+    assert.deepEqual(collectConditions({ ...env, keys: ['pwsh', 'scripts'] }), [], 'no volume counted yet → quiet')
+
+    shapeUsage.bump('pwsh'); shapeUsage.bump('pwsh')
+    const pwshConds = collectConditions({ ...env, keys: ['pwsh', 'scripts'] })
+    assert.deepEqual(pwshConds.map((c) => c.key), ['pwsh'])
+    const rendered = renderAttention({ conditions: pwshConds, locale: 'zh' }).text
     assert.ok(rendered.includes('手写 pwsh 使用形状'))
-    assert.ok(rendered.includes('记忆') === false || true)
     assert.ok(rendered.includes('语义'))
     assert.ok(rendered.includes('memory recall target=pwsh'))
 
-    const script = join(env.dir, 'work.py')
-    writeFileSync(script, 'print(1)', 'utf8')
-    env.scripts.recordRun({ path: script, cwd: CWD, command: `python "${script}"` })
-    env.scripts.recordRun({ path: script, cwd: CWD, command: `python "${script}"` })
-    const scriptsOnly = collectConditions({ ...env, keys: ['scripts'] })
-    assert.deepEqual(scriptsOnly.map((c) => c.key), ['scripts'], 'raw py journal at capacity')
-    const pyText = renderAttention({ conditions: scriptsOnly, locale: 'zh' }).text
+    shapeUsage.bump('py'); shapeUsage.bump('py')
+    const both = collectConditions({ ...env, keys: ['pwsh', 'scripts'] })
+    assert.deepEqual(both.map((c) => c.key).sort(), ['pwsh', 'scripts'])
+    const pyText = renderAttention({ conditions: both, locale: 'zh' }).text
     assert.ok(pyText.includes('手写 py 使用形状'))
     assert.ok(pyText.includes('run_py'))
   } finally {
-    cleanup(env.dir)
+    cleanup(dir)
   }
 })
 

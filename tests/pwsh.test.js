@@ -1,10 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply } from '../lib/index.js'
-import { PwshStore } from '../lib/pwsh.js'
+import { dayOffset, PwshStore } from '../lib/pwsh.js'
+import { todayStamp } from '../lib/store.js'
 import { ScriptStore } from '../lib/scripts.js'
 
 const CWD = 'D:/p'
@@ -44,19 +45,24 @@ test('raw journal: one row per call, newest first, substring filter, no shape me
   }
 })
 
-test('cap evicts oldest rows; forget removes substring matches only', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'hone-pwsh-cap-'))
+test('day shards keep yesterday’s samples; shards older than the retention window are pruned; forget matches substrings', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hone-pwsh-retain-'))
   try {
-    const store = new PwshStore(dir, { limit: 2 })
+    const store = new PwshStore(dir, { retentionDays: 2 })
+    mkdirSync(store.dir, { recursive: true })
+    const row = (command) => `${JSON.stringify({ time: new Date().toISOString(), cwd: CWD, command })}\n`
+    writeFileSync(store.fileOf(dayOffset(-3)), row('Get-Old'), 'utf8')
+    writeFileSync(store.fileOf(dayOffset(-1)), row('Get-Yesterday'), 'utf8')
     store.record({ command: 'Get-Date', cwd: CWD })
-    store.record({ command: 'Get-Process', cwd: CWD })
-    store.record({ command: 'Get-Service', cwd: CWD })
-    assert.equal(store.count(), 2)
-    assert.equal(store.list({ filter: 'Get-Date' }).length, 0, 'oldest evicted past the cap')
-    const forgotten = store.forget('Get-Process')
+    assert.deepEqual(store.days(), [dayOffset(-1), todayStamp()], 'older-than-retention shard pruned, yesterday kept')
+    assert.equal(store.list({ filter: 'Get-Old' }).length, 0)
+    assert.equal(store.list({ filter: 'Get-Yesterday' }).length, 1, 'yesterday is still reviewable today')
+    assert.equal(store.list({ since: dayOffset(-1), until: dayOffset(-1) }).length, 1, 'since/until selects one day')
+    const forgotten = store.forget('Get-Yesterday')
     assert.equal(forgotten.ok, true)
     assert.equal(forgotten.removed, 1)
-    assert.equal(store.count(), 1)
+    assert.equal(store.list({ filter: 'Get-Yesterday' }).length, 0)
+    assert.equal(store.list({ filter: 'Get-Date' }).length, 1)
     assert.equal(store.forget('').ok, false)
   } finally {
     rmSync(dir, { recursive: true, force: true })

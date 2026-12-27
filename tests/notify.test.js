@@ -138,14 +138,14 @@ test('resolved conditions clear, so a later crossing can notify again', async ()
   }
 })
 
-test('raw script journal at capacity fires the shape notice once per scope', () => {
-  const env = makeEnv({ scriptsLimit: 2 })
+test('daily handwritten python volume fires the shape notice once per scope', () => {
+  const env = makeEnv({ scriptsDailyRuns: 2, scriptsLimit: 1000 })
   try {
     const agent = makeAgent()
     env.state.listeners['agent/created']({ agent })
     assert.equal(agent.injected.length, 0)
     env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print(1)' }), ok)
-    assert.equal(agent.injected.length, 0, 'journal is not full yet')
+    assert.equal(agent.injected.length, 0, 'daily volume below threshold')
     env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print(2)' }), ok)
     assert.equal(agent.injected.length, 1)
     const text = agent.injected[0].content[0].text

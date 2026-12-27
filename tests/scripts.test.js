@@ -1,10 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply } from '../lib/index.js'
 import { ScriptStore } from '../lib/scripts.js'
+import { dayOffset } from '../lib/pwsh.js'
+import { todayStamp } from '../lib/store.js'
 
 const CWD = 'D:/p'
 
@@ -46,18 +48,21 @@ test('inline and script runs append one raw row each — no fingerprint grouping
   }
 })
 
-test('cap evicts oldest; legacy aggregated rows are ignored; forget matches substrings', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'hone-scripts-cap-'))
+test('day shards keep yesterday’s samples; legacy aggregated rows are ignored; forget matches substrings', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hone-scripts-retain-'))
   try {
     writeFileSync(join(dir, 'SCRIPTS.jsonl'), `${JSON.stringify({ kind: 'inline', key: 'abc', runs: 9, excerpt: 'legacy' })}\n`, 'utf8')
-    const store = new ScriptStore(dir, { limit: 2 })
-    assert.equal(store.count(), 0, 'rows without time are legacy and ignored')
+    const store = new ScriptStore(dir, { retentionDays: 2 })
+    assert.equal(store.count(), 0, 'legacy root-level aggregated rows are not read')
+    mkdirSync(store.dir, { recursive: true })
+    writeFileSync(store.fileOf(dayOffset(-3)), `${JSON.stringify({ time: new Date().toISOString(), cwd: CWD, kind: 'inline', excerpt: 'old', command: 'run_py' })}\n`, 'utf8')
+    writeFileSync(store.fileOf(dayOffset(-1)), `${JSON.stringify({ time: new Date().toISOString(), cwd: CWD, kind: 'inline', excerpt: 'print(9)', command: 'run_py' })}\n`, 'utf8')
     store.recordInline({ code: 'print(1)', cwd: CWD, command: 'run_py' })
-    store.recordInline({ code: 'print(2)', cwd: CWD, command: 'run_py' })
-    store.recordInline({ code: 'print(3)', cwd: CWD, command: 'run_py' })
-    assert.equal(store.count(), 2)
-    assert.ok(store.list().every((r) => !r.excerpt.includes('print(1)')), 'oldest evicted')
-    const out = store.forget({ match: 'print(2)' })
+    assert.deepEqual(store.days(), [dayOffset(-1), todayStamp()], 'old shard pruned, yesterday kept')
+    assert.equal(store.list({ filter: 'old' }).length, 0)
+    assert.equal(store.list({ filter: 'print(9)' }).length, 1, 'yesterday is still reviewable today')
+    assert.equal(store.list({ since: dayOffset(-1), until: dayOffset(-1) }).length, 1, 'since/until selects one day')
+    const out = store.forget({ match: 'print(9)' })
     assert.equal(out.ok, true)
     assert.equal(out.removed, 1)
     assert.equal(store.count(), 1)
