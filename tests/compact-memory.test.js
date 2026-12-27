@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { buildExtractPrompt, extractCompactionMemory, parseExtract } from '../lib/compact-memory.js'
 import { FragmentPool } from '../lib/fragments.js'
 import { MemoryStore } from '../lib/store.js'
+import { SignalStore } from '../lib/signals.js'
 import { apply } from '../lib/index.js'
 
 const ANSWER = JSON.stringify({
@@ -37,8 +38,14 @@ test('parseExtract: fences, caps, invalid kinds dropped, malformed -> empty', ()
   assert.equal(parsed.fragments.length, 1, 'invalid kind dropped')
   assert.equal(parsed.fragments[0].tag, 'imgui-layout')
   assert.equal(parsed.facts.length, 1)
-  assert.deepEqual(parseExtract('not json at all'), { fragments: [], facts: [] })
-  assert.deepEqual(parseExtract(''), { fragments: [], facts: [] })
+  assert.equal(parseExtract('not json at all').verdict, 'invalid')
+  assert.equal(parseExtract('').verdict, 'none')
+  for (const raw of ['None', 'null', '```\nNone\n```', '{"fragments":[],"facts":[]}']) {
+    const empty = parseExtract(raw)
+    assert.equal(empty.verdict, 'none', raw)
+    assert.equal(empty.fragments.length, 0)
+    assert.equal(empty.facts.length, 0)
+  }
   const many = JSON.stringify({
     fragments: Array.from({ length: 9 }, (_, i) => ({ phenomenon: `p${i}`, condition: 'c', tag: `t${i}`, kind: 'method' })),
     facts: Array.from({ length: 9 }, (_, i) => ({ tag: `f${i}`, content: 'x' })),
@@ -52,6 +59,7 @@ test('buildExtractPrompt carries the checkpoint and known tags', () => {
   const text = buildExtractPrompt('X'.repeat(100), { tags: ['alpha', 'beta'] })
   assert.ok(text.includes('<checkpoint>'))
   assert.ok(text.includes('alpha、beta'))
+  assert.ok(text.includes('只输出 None'), 'asks the model to answer None when nothing is worth keeping')
 })
 
 test('extractCompactionMemory writes fragments + facts, dedupes on the second run', async () => {
@@ -66,6 +74,7 @@ test('extractCompactionMemory writes fragments + facts, dedupes on the second ru
       llm, summary, provider: 'p', model: 'm', sessionId: 's-1', cwd: 'D:/p', pool, store, agent, ttlDays: 60,
     })
     assert.equal(first.ok, true)
+    assert.equal(first.status, 'written')
     assert.equal(first.fragments, 1)
     assert.equal(first.facts, 1)
     assert.equal(first.skipped, 0)
@@ -84,6 +93,8 @@ test('extractCompactionMemory writes fragments + facts, dedupes on the second ru
     assert.equal(second.fragments, 0)
     assert.equal(second.facts, 0)
     assert.equal(second.skipped, 2)
+    assert.equal(second.status, 'skipped')
+    assert.equal(second.reason, 'all-duplicates-or-skipped')
     assert.equal(pool.list().length, 1)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -98,8 +109,21 @@ test('extractCompactionMemory is best-effort: llm failure and short summaries do
     const broken = { stream() { throw new Error('boom') } }
     const r1 = await extractCompactionMemory({ llm: broken, summary: 'x'.repeat(200), provider: 'p', model: 'm', sessionId: 's', cwd: 'D:/p', pool, store })
     assert.equal(r1.ok, false)
+    assert.equal(r1.status, 'error')
+    assert.equal(r1.reason, 'boom')
     const r2 = await extractCompactionMemory({ llm: fakeLlm(ANSWER), summary: 'too short', provider: 'p', model: 'm', sessionId: 's', cwd: 'D:/p', pool, store })
     assert.equal(r2.ok, false)
+    assert.equal(r2.status, 'skipped')
+    assert.equal(r2.reason, 'short-summary')
+    const r3 = await extractCompactionMemory({ llm: fakeLlm('None'), summary: 'x'.repeat(200), provider: 'p', model: 'm', sessionId: 's', cwd: 'D:/p', pool, store })
+    assert.equal(r3.ok, true)
+    assert.equal(r3.status, 'none')
+    assert.equal(r3.raw, 'None')
+    assert.equal(r3.fragments + r3.facts, 0)
+    const r4 = await extractCompactionMemory({ llm: fakeLlm('not json at all'), summary: 'x'.repeat(200), provider: 'p', model: 'm', sessionId: 's', cwd: 'D:/p', pool, store })
+    assert.equal(r4.ok, true)
+    assert.equal(r4.status, 'unparsed')
+    assert.equal(r4.raw, 'not json at all')
     assert.equal(pool.list().length, 0)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -133,13 +157,61 @@ test('compaction/end hook runs the extraction with the summarizer route and no a
       data: { summary: [{ type: 'text', text: '会话检查点内容'.repeat(30) }], shadowedTokenCount: 12000, provider: 'p', model: 'm' },
     })
     listeners['session/event'](session, { type: 'compaction/end', data: { compactionId: 'c1', turn: 1 } })
-    await new Promise((resolve) => setTimeout(resolve, 80))
+    await new Promise((resolve) => setTimeout(resolve, 150))
     assert.equal(llm.calls.length, 1, 'one extraction call fired on compaction/end')
     assert.equal(llm.calls[0].provider, 'p')
     const pool = new FragmentPool(join(dir, 'FRAGMENTS.jsonl'))
     assert.equal(pool.list().length, 1)
     assert.equal(new MemoryStore(dir).entriesOf('facts', agent).length, 1)
     assert.equal(agent.injected.length, 1, 'only the compact nudge was injected; the extraction itself is silent')
+    const signals = new SignalStore(dir).list()
+    assert.deepEqual(signals.map((row) => row.kind), ['compact-extract', 'compact'])
+    assert.equal(signals[0].detail, 'written')
+    assert.ok(signals[0].note.includes('写入 碎片 1 / facts 1'))
+    assert.ok(signals[0].excerpt.includes('"fragments"'), 'raw model reply is kept for inspection')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('compaction hook records a literal None reply and discards it without writing memory', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hone-cme-none-'))
+  try {
+    const listeners = {}
+    const llm = fakeLlm('None')
+    const agent = {
+      id: 's-1', session: { header: { id: 's-1', cwd: 'D:/p' } }, injected: [],
+      inject(message) { this.injected.push(message) },
+    }
+    const ctx = {
+      tools: { register() { return () => {} }, get() { return undefined } },
+      systemPrompt: { context() { return () => {} }, section() { return () => {} } },
+      effect(fn) { return fn() },
+      on(event, listener) { listeners[event] = listener; return () => {} },
+      get(name) {
+        if (name === 'agents') return { get: (id) => (id === 's-1' ? agent : undefined) }
+        if (name === 'llm') return llm
+        return undefined
+      },
+    }
+    apply(ctx, { memoryDir: dir })
+    const session = { header: { id: 's-1', cwd: 'D:/p' } }
+    listeners['session/event'](session, {
+      type: 'compaction/summary',
+      data: { summary: [{ type: 'text', text: '会话检查点内容'.repeat(30) }], shadowedTokenCount: 12000, provider: 'p', model: 'm' },
+    })
+    listeners['session/event'](session, { type: 'compaction/end', data: { compactionId: 'c2', turn: 2 } })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    assert.equal(llm.calls.length, 1)
+    assert.equal(new FragmentPool(join(dir, 'FRAGMENTS.jsonl')).list().length, 0)
+    assert.equal(new MemoryStore(dir).entriesOf('facts', agent).length, 0)
+    const rows = new SignalStore(dir).list()
+    const extract = rows.find((row) => row.kind === 'compact-extract')
+    assert.ok(extract, 'None attempt must be visible in the signal ledger')
+    assert.equal(extract.detail, 'none')
+    assert.equal(extract.excerpt, 'None')
+    assert.ok(extract.note.includes('自动丢弃'))
+    assert.equal(agent.injected.length, 1, 'extraction stays out of the conversation')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

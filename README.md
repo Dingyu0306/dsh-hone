@@ -53,6 +53,7 @@ dsh-hone 把提示词当成系统的一部分来维护，而不是只给工具�
 | 触发（session/event） | kind | 自动记录 | 提醒 |
 | --- | --- | --- | --- |
 | `compaction/summary` + `compaction/end`（无 error） | `compact` | 摘要摘录、被压缩 token 数、模型 | 压缩完提醒把可复用教训 `remember target=fragments`、产品状态 `remember facts` |
+| `compaction/end` 后的自动提炼（`compactionExtract` 开启时每次尝试） | `compact-extract` | `detail`=状态 `written/none/skipped/unparsed/error`；`note`=模型与计数；`excerpt`=模型原始返回（`None` 也保留）或原因 | 不额外提醒；用 `memory recall target=signals filter=compact-extract` 逐次验收 |
 | `turn/end` 且 `reason.kind` 为 `aborted` / `interrupted` | `interrupted` | 回合号 | 下次工作前提醒：方向错了就把判据记下来（fragments / user），按用户最新的话继续 |
 | `feedback/message-put`（rating positive/negative） | `praised` / `scolded` | 备注、类别 | 认可→记可复用的方法/判据；否定→记被纠正的判据 |
 | `user/message` 且 `source.kind=user` | `praised` / `scolded` | 用户原话节选、命中词 | 保守关键词判定：明确否定词（「不对」「错了」「谁让你」「别乱」…）判 scolded；≤24 字的短认可（「可以」「好的」「对，就是这样」…）判 praised；其余忽略 |
@@ -61,7 +62,7 @@ dsh-hone 把提示词当成系统的一部分来维护，而不是只给工具�
 
 ### compact 时顺手提炼（自动、无感）
 
-`compaction/end`（无 error）时，除了记信号和提醒，hook 还会拿刚生成的 checkpoint 摘录用**同一个 provider/model** 再跑一次很小的提炼调用（`purpose: 'dsh-hone-memory-extract'`，`maxTokens: 900`）：要求模型只输出 `{"fragments":[{"phenomenon","condition","tag","kind"}],"facts":[{"tag","content"}]}`（最多 3 条碎片 + 2 条 facts）。返回经校验、按 tag 去重后直接写入 `FRAGMENTS.jsonl` 和 `facts` 轨；摘要不足 80 字、调用失败、输出无法解析时静默跳过。工作 agent 不占回合、不调工具、也看不到这次调用。配置项 `compactionExtract: false` 可关闭。
+`compaction/end`（无 error）时，除了记信号和提醒，hook 还会拿刚生成的 checkpoint 摘录用**同一个 provider/model** 再跑一次很小的提炼调用（`purpose: 'dsh-hone-memory-extract'`，`maxTokens: 900`）：有值得记的就只输出 `{"fragments":[{"phenomenon","condition","tag","kind"}],"facts":[{"tag","content"}]}`（最多 3 条碎片 + 2 条 facts）；没有值得记的就只输出 `None`。返回经校验、按 tag 去重后直接写入 `FRAGMENTS.jsonl` 和 `facts` 轨；**每次尝试都记一条 `compact-extract` 信号**（`detail` 是 `written/none/skipped/unparsed/error`，`note` 写模型和计数，`excerpt` 保留模型原始返回，返回 `None` 也原样可见）。`None`、空数组、解析失败、调用报错都只记录并自动丢弃，不写任何碎片/facts；摘要不足 80 字或缺 LLM 服务记 `skipped`。工作 agent 不占回合、不调工具、也看不到这次调用。配置项 `compactionExtract: false` 可关闭。
 
 ## 机制面
 

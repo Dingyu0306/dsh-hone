@@ -54,6 +54,7 @@ test('recall target=signals lists the ledger with its guidance', async () => {
   try {
     const config = resolveConfig({ memoryDir: dir, branchFilter: false })
     const signals = new SignalStore(dir)
+    signals.record({ kind: 'compact-extract', detail: 'none', note: '模型 m · 返回 None → 自动丢弃，未写入', excerpt: 'None' })
     signals.record({ kind: 'compact', note: '压缩 12k tok → 摘要 800 字', excerpt: 'summary excerpt', tokens: 12000 })
     signals.record({ kind: 'scolded', note: '用户否定/纠正', excerpt: '不对吧' })
     const tool = memoryTool(config, {
@@ -65,11 +66,16 @@ test('recall target=signals lists the ledger with its guidance', async () => {
     const out = await tool.execute({ action: 'recall', target: 'signals' }, { agent, signal: { aborted: false } })
     assert.equal(out.ok, true, out.message)
     assert.ok(out.message.includes('高信号时刻账本'))
-    assert.equal(out.entries.length, 2)
+    assert.ok(out.message.includes('compact-extract'), 'guidance explains the extraction ledger rows')
+    assert.equal(out.entries.length, 3)
     assert.ok(out.entries[0].includes('[scolded]'))
     assert.ok(out.entries[1].includes('12000 tok'))
+    assert.ok(out.entries[2].includes('[compact-extract]'))
+    assert.ok(out.entries[2].includes('None'))
     const filtered = await tool.execute({ action: 'recall', target: 'signals', filter: 'scolded' }, { agent, signal: { aborted: false } })
     assert.equal(filtered.entries.length, 1)
+    const extracts = await tool.execute({ action: 'recall', target: 'signals', filter: 'compact-extract' }, { agent, signal: { aborted: false } })
+    assert.equal(extracts.entries.length, 1, 'filter=compact-extract selects only extraction rows')
     assert.ok(!tool.parameters.properties.target.description.includes('100')) // description untouched shape
     assert.ok(tool.parameters.properties.target.enum.includes('signals'))
   } finally {
@@ -124,9 +130,11 @@ test('session event hooks: compaction, interruption, praise and scold become sig
     assert.equal(texts().length, 4)
 
     const rows = new SignalStore(dir).list()
-    assert.deepEqual(rows.map((r) => r.kind), ['praised', 'scolded', 'interrupted', 'compact'])
-    assert.equal(rows[3].tokens, 12000)
-    assert.ok(rows[3].excerpt.includes('压缩后的摘要正文'))
+    assert.deepEqual(rows.map((r) => r.kind), ['praised', 'scolded', 'interrupted', 'compact-extract', 'compact'])
+    assert.equal(rows[4].tokens, 12000)
+    assert.ok(rows[4].excerpt.includes('压缩后的摘要正文'))
+    assert.equal(rows[3].detail, 'skipped', 'without an llm service the extraction attempt is still recorded')
+    assert.equal(rows[3].excerpt, 'no-llm')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
