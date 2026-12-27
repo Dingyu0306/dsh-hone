@@ -34,6 +34,16 @@ dsh plugin --profile desktop add github:Dingyu0306/dsh-hone
 
 `recall target=fragments` 默认只返回紧凑索引（`#N [f-id] [tag] [kind] 日期 · 召回次数 · 截短现象`）。全文用 `ids=<f-id,…>` / `id=<f-id>` 或 `detail=full` 取；支持 `tag`、`kind`、`since`、`until`、`filter` 筛选。碎片有永久 `f-` id，`#N` 只是本次位置。
 
+## 提示词耦合：记忆使用规约
+
+dsh-hone 把提示词当成系统的一部分来维护，而不是只给工具配几句参数说明：
+
+- **系统提示段（`hone:protocol`）**：写明「先看已注入的快照摘要 → 缺全文只按 `id` 取单条 → 禁止拿猜的 `filter/tag` 探路 → 浏览用索引且 `limit≤10`、干活时不整池拉 → 同会话同参只 recall 一次 → 只写会重付代价的短句 → 稳定规则落位后立刻 `forget` 源 → 账本只在提醒触发时查」。
+- **工具描述与参数描述**：`description` 写「何时记」；`action`/`target`/`kind`/`tag`/`phenomenon`/`condition` 写清形状、取值与示例，并用 JSON Schema `allOf/if/then` 做条件必填（`remember target=fragments` 必带四件套；`recall` 必带 `target` 或 `id`）。
+- **返回即提示**：`recall target=fragments` 的结果附带「记碎片写法」；空结果附「不要换词再猜」的停手提示；`remember` 成功提示同 tag 条数与合并/升格门槛。
+- **节奏提醒**：连续 30 次工具调用没记过碎片、或一回合 ≥12 次调用后收尾时，附一条 `hintFragmentsDue`。
+- 这些文案集中在 `lib/i18n.js`（中英双语），改动后重启 DSH 生效，测试覆盖了契约、告警与提示词要点。
+
 ## 机制面
 
 - **固定快照**：把会长期影响判断的稳定轨按「会话 → 项目 key → 全局 memory → user」的次序放入 system prompt context。条目多时由 `progressiveDisclosure` 选择摘要或全文，快照有硬上限。
