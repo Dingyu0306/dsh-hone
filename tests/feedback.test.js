@@ -51,6 +51,7 @@ test('feedback records the report and queues a maintenance prompt', async () => 
     assert.ok(request.content[0].text.includes('session-reporter'))
     assert.ok(request.content[0].text.includes('D:/p'))
     assert.ok(request.content[0].text.includes('组织改进'))
+    assert.ok(request.content[0].text.includes('DSH 插件面'))
     assert.equal(signal.aborted, false)
 
     const [record] = env.store.read()
@@ -61,6 +62,7 @@ test('feedback records the report and queues a maintenance prompt', async () => 
     assert.equal(record.deliveryError, null)
     assert.ok(record.deliveredAt)
     assert.ok(formatFeedbackMessage(record).includes('请在本会话核证并组织改进'))
+    assert.ok(formatFeedbackMessage(record).includes('哪一层'))
   } finally {
     cleanup(env.dir)
   }

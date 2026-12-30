@@ -82,7 +82,7 @@ test('recall target=work lists only LLM-authored decisions, newest first, with f
     const all = await env.state.tool.execute({ action: 'recall', target: 'work' }, exec)
     assert.equal(all.ok, true, all.message)
     assert.equal(all.entries.length, 2)
-    assert.ok(all.message.includes('LLM'))
+    assert.ok(!all.message.includes('LLM'), 'recall result carries entries, not the work-method manual')
     const filtered = await env.state.tool.execute({ action: 'recall', target: 'work', filter: 'reports' }, exec)
     assert.equal(filtered.entries.length, 1)
     assert.ok(filtered.entries[0].includes('reports'))

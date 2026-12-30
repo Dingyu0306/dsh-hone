@@ -21,7 +21,7 @@ test('extract py scripts: python forms (direct, full path, -X utf8, quoted) reso
   try {
     assert.deepEqual(scriptsOf(`python "${a}" --x`, dir), [a])
     assert.deepEqual(scriptsOf(`python -X utf8 ${b}`, dir), [b])
-    assert.deepEqual(scriptsOf(`& 'C:\\Dev\\Runtimes\\Python\\python.exe' -X utf8 "${spaced}" 2>&1`, dir), [spaced])
+    assert.deepEqual(scriptsOf(`& 'C:\\Python\\python.exe' -X utf8 "${spaced}" 2>&1`, dir), [spaced])
     assert.deepEqual(scriptsOf('python .\\a.py', dir), [a], '相对路径按 cwd 解析')
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -92,7 +92,7 @@ test('extract py scripts: cd before python resolves the relative script; $py var
     assert.deepEqual(scriptsOf(`cd "${sub}"; python local.py`, dir), [local], 'cd 后相对路径按 cd 的目录解析')
     assert.deepEqual(scriptsOf(`cd "${sub}"; python local.py; cd ..; python var.py`, dir), [local, varScript], '链式 cd 要逐条生效')
     assert.deepEqual(
-      scriptsOf(`$py='C:\\Dev\\Runtimes\\Python\\python.exe'; & $py -X utf8 '${varScript}'`, dir),
+    scriptsOf(`$py='C:\\Python\\python.exe'; & $py -X utf8 '${varScript}'`, dir),
       [varScript],
       '$py 变量指向 python 时也要识别',
     )

@@ -15,9 +15,9 @@ import { PendingKeyQueue, flushPendingKeys } from '../lib/keyconfirm.js'
 import { readUsage } from '../lib/usage.js'
 import { resolveConfig } from '../lib/config.js'
 
-function setup() {
+function setup(overrides = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'hone-tool-'))
-  const config = resolveConfig({ memoryDir: dir, branchFilter: false })
+  const config = resolveConfig({ memoryDir: dir, branchFilter: false, ...overrides })
   const store = new MemoryStore(dir)
   const pool = new FragmentPool(join(dir, 'FRAGMENTS.jsonl'))
   const failures = new FailureStore(dir)
@@ -42,8 +42,10 @@ function setup() {
       return { ok: true, id: 'fb-1', target: 'session-maintainer' }
     },
   }
+  let mountedToolsFn
   const tool = memoryTool(config, {
     store, pool, failures, scripts, pwsh, work, toolUsage, userQuestions, artifacts, keyQueue, feedback,
+    mountedTools: (agent) => (typeof mountedToolsFn === 'function' ? mountedToolsFn(agent) : undefined),
   })
   const agent = { id: 'a', session: { header: { cwd: 'D:/p' } } }
   const exec = { agent, signal: { aborted: false } }
@@ -51,6 +53,7 @@ function setup() {
     dir, config, store, pool, failures, scripts, pwsh, work, toolUsage, tool, agent, exec, askCalls,
     keyQueue, userQuestions, feedbackCalls,
     setAskAnswer(answer) { askAnswer = answer },
+    setMountedTools(fn) { mountedToolsFn = fn },
   }
 }
 
@@ -74,19 +77,15 @@ test('tool contract: five actions, flat params, clear description', () => {
   try {
     assert.equal(ctx.tool.name, 'memory')
     assert.deepEqual(ctx.tool.parameters.properties.action.enum, ['recall', 'remember', 'forget', 'work', 'feedback'])
-    assert.equal(Object.keys(ctx.tool.parameters.properties).length, 19)
-    assert.ok(ctx.tool.description.includes('recall'))
-    assert.ok(ctx.tool.description.includes('remember'))
-    assert.ok(ctx.tool.description.includes('forget'))
-    assert.ok(ctx.tool.description.includes('work'))
-    assert.ok(ctx.tool.description.includes('feedback'))
+    assert.equal(Object.keys(ctx.tool.parameters.properties).length, 20)
+    assert.ok('background' in ctx.tool.parameters.properties && 'conclusion' in ctx.tool.parameters.properties && 'experience' in ctx.tool.parameters.properties)
+    assert.ok(ctx.tool.description.includes('记忆'), 'description names the tool domain only')
     assert.ok(!ctx.tool.description.includes('hone:protocol'), 'cross-tool rules stay out of the tool schema')
     const actionDescription = ctx.tool.parameters.properties.action.description
-    assert.ok(actionDescription.includes('会重付这次代价吗'), '反事实问是 remember 准入条件')
+    assert.ok(actionDescription.includes('feedback'))
+    assert.ok(actionDescription.includes('DSH 插件面'), 'feedback scope covers all DSH plugin surfaces')
+    assert.ok(actionDescription.includes('重付代价'), '反事实问是 remember 准入条件')
     assert.ok(actionDescription.includes('代码/文档查不到'), '非显性问是 remember 准入条件')
-    assert.ok(actionDescription.includes('两问都过，先总结提炼'), '通过后先把点总结提炼')
-    assert.ok(actionDescription.includes('流水账/偶发不记'), '不记清单压缩进提示')
-    assert.ok(actionDescription.includes('用户说「记住」或认可只是其中一种场景'), '显式记住和认可不是唯一触发')
     assert.ok(ctx.tool.parameters.properties.action.description.includes('成功后才能说'), '不得在落库前口头称已记下')
     assert.ok(ctx.tool.parameters.properties.id.description.includes('#N'), 'id description explains fragment positions')
     assert.ok(ctx.tool.parameters.properties.id.description.includes('8 位 id'))
@@ -350,14 +349,11 @@ test('facts are tag-upserted; tag required; id rewrite keeps tag', async () => {
 test('fragments are recorded via remember target=fragments and recalled with original #N', async () => {
   const ctx = setup()
   try {
-    const missing = await call(ctx, { action: 'remember', target: 'fragments', phenomenon: 'p' })
+    const missing = await call(ctx, { action: 'remember', target: 'fragments', background: 'bg' })
     assert.equal(missing.ok, false)
-    const badKind = await call(ctx, { action: 'remember', target: 'fragments', phenomenon: 'p', condition: 'c', tag: 't', kind: 'decision' })
-    assert.equal(badKind.ok, false)
     for (let i = 0; i < 3; i++) {
       const r = await call(ctx, {
-        action: 'remember', target: 'fragments', phenomenon: `p${i}`, condition: `c${i}`,
-        tag: i === 1 ? 'other' : 'same', kind: i === 0 ? 'method' : 'experience',
+        action: 'remember', target: 'fragments', background: `bg-${i}`, conclusion: `fix-${i}`, experience: `exp-${i}`,
       })
       assert.equal(r.ok, true, r.message)
     }
@@ -365,24 +361,23 @@ test('fragments are recorded via remember target=fragments and recalled with ori
     assert.equal(list.ok, true)
     assert.equal(list.entries.length, 3)
     assert.match(list.entries[0], /^#1 \[f-[0-9a-f]{8}\] /)
-    assert.ok(list.entries[0].includes('[same]'))
-    assert.ok(list.message.includes('索引模式'))
+    assert.ok(!list.entries[0].includes('[same]'), 'no tag bracket in the fragment index')
+    assert.ok(list.entries[0].includes('背景：bg-0'))
+    assert.ok(!list.message.includes('索引模式'), 'recall result carries the page data, not repeated usage instructions')
     assert.ok(!list.message.includes('归纳五步'), 'protocol boilerplate is no longer repeated on every recall')
-    assert.ok(!list.entries[0].includes('现象：'), 'default recall is a compact index, not full text')
-    assert.ok(list.entries[0].includes('已召回 1 次'), 'recall usage is shown')
-    const byTag = await call(ctx, { action: 'recall', target: 'fragments', tag: 'other' })
-    assert.equal(byTag.entries.length, 1)
-    assert.match(byTag.entries[0], /^#2 \[f-[0-9a-f]{8}\] /, 'filtering keeps original pool #N plus stable id')
-    const byKind = await call(ctx, { action: 'recall', target: 'fragments', kind: 'method' })
-    assert.equal(byKind.entries.length, 1)
+    assert.ok(!list.entries[0].includes('结论：fix-0'), 'default recall is a compact index, not full text')
+    assert.ok(!list.entries[0].includes('已召回'), 'internal recall usage counters stay out of model-facing entries')
     const full = await call(ctx, { action: 'recall', target: 'fragments', detail: 'full' })
-    assert.ok(full.entries[0].includes('现象：p0') && full.entries[0].includes('条件：c0'))
+    assert.ok(full.entries[0].includes('背景：bg-0') && full.entries[0].includes('结论：fix-0') && full.entries[0].includes('经验：exp-0'))
+    const filtered = await call(ctx, { action: 'recall', target: 'fragments', filter: 'fix-1' })
+    assert.equal(filtered.entries.length, 1)
+    assert.match(filtered.entries[0], /^#2 \[f-[0-9a-f]{8}\] /, 'filtering keeps original pool #N plus stable id')
     const stableId = /\[(f-[0-9a-f]{8})\]/.exec(list.entries[0])[1]
     const one = await call(ctx, { action: 'recall', target: 'fragments', ids: stableId })
     assert.equal(one.entries.length, 1)
-    assert.ok(one.entries[0].includes('现象：p0'), 'ids fetch full text for selected fragments')
+    assert.ok(one.entries[0].includes('背景：bg-0'), 'ids fetch full text for selected fragments')
     const byOneId = await call(ctx, { action: 'recall', target: 'fragments', id: stableId })
-    assert.ok(byOneId.entries[0].includes('条件：c0'), 'single id also fetches fragment full text')
+    assert.ok(byOneId.entries[0].includes('经验：exp-0'), 'single id also fetches fragment full text')
   } finally {
     cleanup(ctx.dir)
   }
@@ -393,7 +388,7 @@ test('fragment index filters by date and reports the effective defaults', async 
   try {
     for (let i = 0; i < 2; i++) {
       await call(ctx, {
-        action: 'remember', target: 'fragments', phenomenon: `date-${i}`, condition: 'c', tag: 'd', kind: 'method',
+        action: 'remember', target: 'fragments', background: `date-${i}`, conclusion: 'fix', experience: 'exp',
       })
     }
     const rows = ctx.pool.read()
@@ -418,14 +413,13 @@ test('remember target=fragments id=#N rewrites in place and rejected ids never a
   try {
     for (let i = 0; i < 3; i++) {
       await call(ctx, {
-        action: 'remember', target: 'fragments', phenomenon: `p${i}`, condition: `c${i}`,
-        tag: 't', kind: 'method',
+        action: 'remember', target: 'fragments', background: `bg-${i}`, conclusion: `fix-${i}`, experience: `exp-${i}`,
       })
     }
     const before = ctx.pool.read()
     const rewritten = await call(ctx, {
-      action: 'remember', target: 'fragments', id: '#2', phenomenon: 'merged',
-      condition: 'merged condition', tag: 'merged', kind: 'knowledge',
+      action: 'remember', target: 'fragments', id: '#2', background: 'merged bg',
+      conclusion: 'merged fix', experience: 'merged exp',
     })
     assert.equal(rewritten.ok, true, rewritten.message)
     assert.ok(rewritten.message.includes('已改写碎片 #2'), rewritten.message)
@@ -435,42 +429,41 @@ test('remember target=fragments id=#N rewrites in place and rejected ids never a
     assert.equal(after.length, before.length, 'rewrite does not append')
     assert.deepEqual(after[0], before[0])
     assert.deepEqual(after[2], before[2])
-    assert.equal(after[1].phenomenon, 'merged')
-    assert.equal(after[1].condition, 'merged condition')
-    assert.equal(after[1].tag, 'merged')
-    assert.equal(after[1].kind, 'knowledge')
+    assert.equal(after[1].background, 'merged bg')
+    assert.equal(after[1].conclusion, 'merged fix')
+    assert.equal(after[1].experience, 'merged exp')
     assert.equal(after[1].cwd, before[1].cwd)
     assert.equal(after[1].id, stableId, 'id is preserved by a positional rewrite')
     const listed = await call(ctx, { action: 'recall', target: 'fragments' })
-    assert.ok(listed.entries[1].startsWith(`#2 [${stableId}] [merged]`), listed.entries[1])
+    assert.ok(listed.entries[1].startsWith(`#2 [${stableId}] `), listed.entries[1])
 
     const stable = await call(ctx, {
-      action: 'remember', target: 'fragments', id: stableId, phenomenon: 'stable merge',
-      condition: 'stable condition', tag: 'stable', kind: 'knowledge',
+      action: 'remember', target: 'fragments', id: stableId, background: 'stable bg',
+      conclusion: 'stable fix', experience: 'stable exp',
     })
     assert.equal(stable.ok, true, stable.message)
     assert.ok(stable.message.includes(stableId), stable.message)
     assert.equal(ctx.pool.read().length, before.length, 'stable-id rewrite does not append')
     assert.equal(ctx.pool.read()[1].id, stableId, 'stable-id rewrite keeps the id')
-    assert.equal(ctx.pool.read()[1].phenomenon, 'stable merge')
+    assert.equal(ctx.pool.read()[1].background, 'stable bg')
 
     const gone = await call(ctx, { action: 'forget', target: 'fragments', ids: '1', graduated_to: 'none:shift' })
     assert.equal(gone.ok, true, 'old position deletion shifts #2 to #1')
     const byStable = await call(ctx, {
-      action: 'remember', target: 'fragments', id: stableId, phenomenon: 'still here',
-      condition: 'after shift', tag: 'stable', kind: 'knowledge',
+      action: 'remember', target: 'fragments', id: stableId, background: 'still here',
+      conclusion: 'after shift', experience: 'same exp',
     })
     assert.equal(byStable.ok, true, byStable.message)
-    assert.equal(ctx.pool.read().find((row) => row.id === stableId)?.phenomenon, 'still here')
+    assert.equal(ctx.pool.read().find((row) => row.id === stableId)?.background, 'still here')
     const beforeBad = ctx.pool.read()
 
     const bad = await call(ctx, {
-      action: 'remember', target: 'fragments', id: '#99', phenomenon: 'x', condition: 'x', tag: 't', kind: 'method',
+      action: 'remember', target: 'fragments', id: '#99', background: 'x', conclusion: 'x', experience: 'x',
     })
     assert.equal(bad.ok, false)
     assert.ok(bad.message.includes('第 #99'), bad.message)
     const badFormat = await call(ctx, {
-      action: 'remember', target: 'fragments', id: 'abc', phenomenon: 'x', condition: 'x', tag: 't', kind: 'method',
+      action: 'remember', target: 'fragments', id: 'abc', background: 'x', conclusion: 'x', experience: 'x',
     })
     assert.equal(badFormat.ok, false)
     assert.ok(badFormat.message.includes('id 格式不对'), badFormat.message)
@@ -487,7 +480,7 @@ test('forget fragments requires a placement target and removes exact #N', async 
   const ctx = setup()
   try {
     for (let i = 0; i < 3; i++) {
-      await call(ctx, { action: 'remember', target: 'fragments', phenomenon: `p${i}`, condition: 'c', tag: 't', kind: 'method' })
+      await call(ctx, { action: 'remember', target: 'fragments', background: `bg-${i}`, conclusion: 'fix', experience: 'exp' })
     }
     const noGraduation = await call(ctx, { action: 'forget', target: 'fragments', ids: '#1,#3' })
     assert.equal(noGraduation.ok, false)
@@ -497,7 +490,7 @@ test('forget fragments requires a placement target and removes exact #N', async 
     assert.ok(bad.message.includes('落位文件不存在'))
     const ok = await call(ctx, { action: 'forget', target: 'fragments', ids: '1,3', graduated_to: 'none:merged into rule' })
     assert.equal(ok.ok, true, ok.message)
-    assert.deepEqual(ctx.pool.read().map((row) => row.phenomenon), ['p1'])
+    assert.deepEqual(ctx.pool.read().map((row) => row.background), ['bg-1'])
     const none = await call(ctx, { action: 'forget', target: 'fragments', ids: '9', graduated_to: 'none:x' })
     assert.equal(none.ok, false)
     const badIds = await call(ctx, { action: 'forget', target: 'fragments', ids: 'abc', graduated_to: 'none:x' })
@@ -511,7 +504,7 @@ test('forget fragments accepts a stable id after earlier positions shift', async
   const ctx = setup()
   try {
     for (let i = 0; i < 3; i++) {
-      await call(ctx, { action: 'remember', target: 'fragments', phenomenon: `p${i}`, condition: `c${i}`, tag: 't', kind: 'method' })
+      await call(ctx, { action: 'remember', target: 'fragments', background: `bg-${i}`, conclusion: `fix-${i}`, experience: 'exp' })
     }
     const stableId = ctx.pool.read()[2].id
     const first = await call(ctx, { action: 'forget', target: 'fragments', ids: '1', graduated_to: 'none:done' })
@@ -568,14 +561,14 @@ test('recall and forget for the raw program journals', async () => {
     assert.equal(pwsh.ok, true)
     assert.equal(pwsh.entries.length, 2, 'one raw row per call, no shape merging')
     assert.ok(pwsh.entries[0].includes('node --test "b.js"'), 'newest first')
-    assert.ok(pwsh.message.includes('pwsh 原始命令流水'))
-    assert.ok(pwsh.message.includes('语义'))
-    assert.ok(pwsh.message.includes('llm-tool-interface-tuning'), 'ledger recall points at the tool-interface skill')
+    assert.ok(!pwsh.message.includes('pwsh 原始命令流水'), 'ledger header does not repeat the tool manual')
+    assert.ok(!pwsh.message.includes('语义'))
+    assert.ok(!pwsh.message.includes('`optimize`'), 'ledger results do not repeat skill advertising')
     const scripts = await call(ctx, { action: 'recall', target: 'scripts' })
     assert.equal(scripts.entries.length, 1)
     assert.ok(scripts.entries[0].includes('a.py'))
     assert.ok(scripts.entries[0].includes('[python]'))
-    assert.ok(scripts.message.includes('手写 py 原始流水'))
+    assert.ok(!scripts.message.includes('手写 py 原始流水'))
     const failures = await call(ctx, { action: 'recall', target: 'failures' })
     assert.equal(failures.entries.length, 1)
     assert.ok(failures.entries[0].includes('[bash]'))
@@ -602,30 +595,77 @@ test('recall and forget for the raw program journals', async () => {
 test('recall tools shows the per-tool usage ledger', async () => {
   const ctx = setup()
   try {
-    ctx.toolUsage.record({ tool: 'run_py' })
-    ctx.toolUsage.record({ tool: 'run_py' })
-    ctx.toolUsage.record({ tool: 'run_py', outcome: 'failed' })
+    ctx.toolUsage.record({ tool: 'python' })
+    ctx.toolUsage.record({ tool: 'python' })
+    ctx.toolUsage.record({ tool: 'python', outcome: 'failed' })
     ctx.toolUsage.record({ tool: 'pwsh', outcome: 'aborted' })
     const result = await call(ctx, { action: 'recall', target: 'tools' })
     assert.equal(result.ok, true)
     assert.equal(result.total, 2)
-    assert.ok(result.entries[0].includes('×3 [run_py]'))
+    assert.ok(result.entries[0].includes('×3 [python]'))
     assert.ok(result.entries[0].includes('成功 2'))
     assert.ok(result.entries[0].includes('失败 1'))
     assert.ok(result.entries[1].includes('×1 [pwsh]'))
     assert.ok(result.entries[1].includes('中止 1'))
-    assert.ok(result.message.includes('按总次数降序'))
+    assert.ok(!result.message.includes('按总次数降序'), 'ledger header does not repeat the method')
     const filtered = await call(ctx, { action: 'recall', target: 'tools', filter: 'pw' })
     assert.equal(filtered.total, 1)
     assert.ok(filtered.entries[0].includes('[pwsh]'))
-    ctx.toolUsage.observe(['run_py', 'pwsh', 'never'])
+    ctx.toolUsage.observe(['python', 'pwsh', 'never'])
     const complete = await call(ctx, { action: 'recall', target: 'tools' })
     assert.equal(complete.total, 3, 'registered but never-called tools are in the ledger')
     assert.ok(complete.entries.some((line) => line.includes('×0 [never]') && line.includes('未调用')))
-    assert.ok(complete.message.includes('低使用候选'))
-    assert.ok(complete.message.includes('未获同意不要禁用或移除'))
+    assert.ok(!complete.message.includes('低使用候选'), 'newly registered tools are not low-use yet')
+    assert.ok(!complete.message.includes('未获同意不要禁用或移除'), 'low-use rows do not repeat the review policy')
     const forget = await call(ctx, { action: 'forget', target: 'tools', ids: 'x' })
     assert.equal(forget.ok, false, 'usage is read-only through the tool')
+  } finally {
+    cleanup(ctx.dir)
+  }
+})
+
+test('recall tools filters low-use candidates and availability by the current mounted face', async () => {
+  const ctx = setup({ toolUsageReviewDays: 0, toolUsageLowCalls: 0 })
+  try {
+    ctx.toolUsage.observe(['grep', 'read', 'make_29'])
+    ctx.toolUsage.record({ tool: 'grep' })
+    ctx.setMountedTools(() => ['grep', 'read'])
+    const result = await call(ctx, { action: 'recall', target: 'tools' })
+    assert.equal(result.ok, true)
+    assert.ok(result.entries.some((line) => line.includes('[make_29]') && line.includes('不在当前工具面')))
+    assert.ok(result.entries.some((line) => line.includes('[read]') && !line.includes('不在当前工具面')))
+    assert.ok(result.message.includes('低使用候选'))
+    assert.match(result.message, /read ×0/)
+    assert.ok(!/make_29 ×0/.test(result.message), 'unmounted tool is not a low-use candidate')
+    ctx.setMountedTools(() => [])
+    const empty = await call(ctx, { action: 'recall', target: 'tools' })
+    assert.ok(!/read ×0/.test(empty.message), 'empty mounted face yields no candidate list')
+    assert.ok(!/make_29 ×0/.test(empty.message))
+  } finally {
+    cleanup(ctx.dir)
+  }
+})
+
+test('ledger recall detail=full returns complete scripts/pwsh text and raw JSON rows', async () => {
+  const ctx = setup()
+  try {
+    const code = "line1 = 1\nline2 = 'x' * 350\ny = 3\n"
+    ctx.scripts.recordInline({ code, cwd: 'D:/p', command: 'python' })
+    const longCommand = "$x = @'\n" + 'a'.repeat(400) + "\n'@"
+    ctx.pwsh.record({ command: longCommand, cwd: 'D:/p' })
+    ctx.toolUsage.observe(['grep'])
+
+    const compact = await call(ctx, { action: 'recall', target: 'scripts' })
+    assert.ok(compact.entries[0].includes('line1 = 1'))
+    assert.ok(!compact.entries[0].includes('line2'), 'default still shows only the first-line hint')
+
+    const fullScripts = await call(ctx, { action: 'recall', target: 'scripts', detail: 'full', limit: 100 })
+    assert.ok(fullScripts.entries[0].includes("line2 = 'x' * 350"))
+    assert.ok(fullScripts.entries[0].includes('y = 3'))
+    const fullPwsh = await call(ctx, { action: 'recall', target: 'pwsh', detail: 'full' })
+    assert.ok(fullPwsh.entries[0].includes('a'.repeat(400)))
+    const rawTools = await call(ctx, { action: 'recall', target: 'tools', detail: 'full' })
+    assert.deepEqual(JSON.parse(rawTools.entries[0]).tool, 'grep')
   } finally {
     cleanup(ctx.dir)
   }

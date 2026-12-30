@@ -1,42 +1,43 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pythonExecTool } from '../lib/python-exec.js'
 
-function run(args, cwd, signal = new AbortController().signal) {
-  return pythonExecTool().execute(args, { agent: { session: { header: { cwd } } }, signal })
+function run(args, cwd, signal = new AbortController().signal, config = undefined) {
+  return pythonExecTool(config).execute(args, { agent: { session: { header: { cwd } } }, signal })
 }
 
-test('code runs with UTF-8, argv values, and the requested cwd', async () => {
+test('code runs with UTF-8 and a relative cwd', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'python-exec-test-'))
   try {
-    const result = await run({
-      code: "import os, sys; print('你好'); print(os.getcwd()); print('|'.join(sys.argv[1:]))",
-      args: ['a', 'b c'],
-    }, dir)
+    mkdirSync(join(dir, 'sub'))
+    const result = await run({ code: "import os; print('你好'); print(os.getcwd())", cwd: 'sub' }, dir)
     assert.equal(result.ok, true, JSON.stringify(result))
     assert.equal(result.exit_code, 0)
     assert.ok(result.stdout.includes('你好'))
-    assert.ok(result.stdout.toLowerCase().includes(dir.toLowerCase()))
-    assert.ok(result.stdout.includes('a|b c'))
+    assert.ok(result.stdout.toLowerCase().includes(join(dir, 'sub').toLowerCase()))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test('file mode passes args and stdin without a shell quote layer', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'python-exec-test-'))
-  try {
-    writeFileSync(join(dir, 'probe.py'), "import sys; print('got', input()); print(sys.argv[1])", 'utf8')
-    const result = await run({ file: 'probe.py', args: ['argument with space'], stdin: '中文 stdin' }, dir)
-    assert.equal(result.ok, true, JSON.stringify(result))
-    assert.ok(result.stdout.includes('got 中文 stdin'))
-    assert.ok(result.stdout.includes('argument with space'))
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+test('python schema is only code + cwd + background', () => {
+  const tool = pythonExecTool()
+  assert.equal(tool.name, 'python')
+  const props = Object.keys(tool.parameters.properties).sort()
+  assert.deepEqual(props, ['background', 'code', 'cwd'])
+  assert.deepEqual(tool.parameters.required, ['code'])
+  assert.equal(tool.parameters.additionalProperties, false)
+  assert.ok(!('file' in tool.parameters.properties))
+  assert.ok(!('args' in tool.parameters.properties))
+  assert.ok(!('stdin' in tool.parameters.properties))
+  assert.ok(!('timeout_ms' in tool.parameters.properties))
+  assert.match(tool.description, /background/)
+  assert.ok(!tool.description.includes('pwsh'), 'the Python tool does not repeat its sibling tool name')
+  const schemaChars = JSON.stringify({ description: tool.description, parameters: tool.parameters }).length
+  assert.ok(schemaChars < 900, `schema budget guard: got ${schemaChars} chars`)
 })
 
 test('a Python failure reports its exit code and stderr', async () => {
@@ -51,25 +52,27 @@ test('a Python failure reports its exit code and stderr', async () => {
   }
 })
 
-test('timeout kills the direct child and marks the result', async () => {
+test('internal timeout kills the child and points long work to background', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'python-exec-test-'))
   try {
-    const result = await run({ code: 'import time; print("start", flush=True); time.sleep(5)', timeout_ms: 200 }, dir)
+    const tool = pythonExecTool({ timeoutMs: 200 })
+    const result = await tool.execute({ code: 'import time; print("start", flush=True); time.sleep(5)' }, { agent: { session: { header: { cwd: dir } } } })
     assert.equal(result.ok, false)
     assert.equal(result.timed_out, true)
     assert.ok(result.duration_ms < 3000)
+    const rendered = tool.output.render({}, result)[0].text
+    assert.match(rendered, /background:true/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test('invalid input and oversized output are reported honestly', async () => {
+test('empty code and oversized output are reported honestly', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'python-exec-test-'))
   try {
-    const both = await run({ code: 'print(1)', file: 'x.py' }, dir)
-    assert.equal(both.ok, false)
-    const neither = await run({}, dir)
-    assert.equal(neither.ok, false)
+    const empty = await run({}, dir)
+    assert.equal(empty.ok, false)
+    assert.match(empty.error, /需要 code/)
     const huge = await run({ code: "print('x' * 30000)" }, dir)
     assert.equal(huge.ok, true)
     assert.equal(huge.stdout_truncated, true)
@@ -79,17 +82,62 @@ test('invalid input and oversized output are reported honestly', async () => {
   }
 })
 
-test('run_py call shape is cheaper than wrapping the same Python in pwsh', () => {
-  const code = "import json\nprint(json.dumps({'x': [1, 2]}, ensure_ascii=False))"
-  const viaExec = JSON.stringify({ code })
-  const viaPwsh = JSON.stringify({ command: `python -c ${JSON.stringify(code)}` })
-  assert.ok(viaExec.length < viaPwsh.length, 'inline payload must not carry a shell wrapper')
+test('background:true starts a non-blocking job through the jobs service', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'python-exec-test-'))
+  try {
+    let spec
+    const jobs = { start(next) { spec = next; return 'job-runpy-1' } }
+    const tool = pythonExecTool({}, jobs)
+    const args = { code: "print('from background')", background: true }
+    const message = await tool.execute(args, { agent: { id: 'agent-1', session: { header: { cwd: dir } } }, callId: 'call-1' })
+    assert.equal(typeof message, 'object')
+    assert.equal(message.ok, true)
+    assert.equal(message.background, true)
+    assert.equal(message.job_id, 'job-runpy-1')
+    assert.equal(spec.kind, 'python')
+    assert.equal(spec.toolCall.callId, 'call-1')
+    const chunks = []
+    const job = { append(text, opts) { chunks.push([text, opts?.channel]) }, updateProgress() {} }
+    const handle = spec.run(job)
+    const settled = await handle.done
+    assert.equal(settled.status, 'completed')
+    assert.equal(settled.exitCode, 0)
+    assert.match(settled.detail, /from background/)
+    assert.ok(chunks.some(([text, channel]) => channel === 'stdout' && text.includes('from background')))
+    const rendered = tool.output.render(args, message)[0].text
+    assert.equal(rendered, '后台任务 job-runpy-1')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
-  const viaExecFile = JSON.stringify({ file: 'scripts/analyse.py', args: ['a b', 'c'] })
-  const viaPwshFile = JSON.stringify({ command: 'python "scripts/analyse.py" "a b" "c"' })
-  assert.ok(viaExecFile.length < viaPwshFile.length, 'argv mode must not need shell quoting')
-
-  const tool = pythonExecTool()
-  const schemaChars = JSON.stringify({ description: tool.description, parameters: tool.parameters }).length
-  assert.ok(schemaChars < 600, 'schema budget guard: no per-field prose bloat')
+test('background python streams plain print() output before exit for live progress reads', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'python-exec-test-'))
+  try {
+    let spec
+    const jobs = { start(next) { spec = next; return 'job-runpy-live' } }
+    const tool = pythonExecTool({}, jobs)
+    const code = [
+      'import time',
+      'for i in range(4):',
+      '    print(f"progress {i}/3")',
+      '    time.sleep(0.2)',
+    ].join('\n')
+    const message = await tool.execute(
+      { code, background: true },
+      { agent: { id: 'agent-live', session: { header: { cwd: dir } } }, callId: 'call-live' },
+    )
+    assert.equal(message.job_id, 'job-runpy-live')
+    const arrivals = []
+    const job = {
+      append() { arrivals.push(Date.now()) },
+      updateProgress() {},
+    }
+    const settled = await spec.run(job).done
+    assert.equal(settled.status, 'completed')
+    assert.ok(arrivals.length >= 4, `expected per-print chunks, got ${arrivals.length}`)
+    assert.ok(arrivals.at(-1) - arrivals[0] >= 300, 'first output must arrive well before the final print')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

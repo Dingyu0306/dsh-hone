@@ -16,7 +16,6 @@ import {
 } from '../lib/attention.js'
 
 const CWD = 'D:/p'
-const SKILL_REFS = ['rule-optimization', 'llm-tool-interface-tuning', 'dsh-system-optimization']
 
 function setup(overrides = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'hone-attn-'))
@@ -38,7 +37,7 @@ function setup(overrides = {}) {
     failures: new FailureStore(dir),
     scripts: new ScriptStore(dir),
     pwsh: new PwshStore(dir),
-    agent: { session: { header: { cwd: CWD } } },
+    agent: { id: 'test-session', session: { header: { cwd: CWD } } },
   }
   return { dir, ...stores }
 }
@@ -69,9 +68,9 @@ test('track over-limit emits an event with a query entry point and no live count
     assert.ok(rendered.text.includes('长期记忆：触发容量条件（整理目标 1 条）'))
     assert.ok(rendered.text.includes('memory recall target=memory'))
     assert.ok(rendered.text.includes('这是触发事件，不是当前状态'))
-    assert.ok(rendered.text.includes('只有当次结果算数'))
+    assert.ok(rendered.text.includes('按入口重读'))
     assert.ok(rendered.text.includes('hone:protocol'))
-    assert.ok(SKILL_REFS.every((name) => rendered.text.includes(name)), 'notice points at the tooling skills')
+    assert.ok(!rendered.text.includes('rule-optimization'), 'notices do not repeat the skill catalog')
     assert.ok(!rendered.text.includes('fact one'), 'candidate list stays behind the live query')
     assert.ok(!rendered.text.includes('3 条'), 'live ledger count is not baked into the notice')
     assert.ok(!rendered.text.includes('上限 2'))
@@ -99,14 +98,13 @@ test('fragment backlog emits a threshold event, not kinds/tags/counts', () => {
   try {
     for (let i = 0; i < 5; i++) {
       env.pool.append({
-        phenomenon: `p${i}`, condition: `c${i}`, tag: i < 3 ? 'same-shape' : `t${i}`,
-        kind: i < 4 ? 'method' : 'experience', cwd: CWD,
+        background: `p${i}`, conclusion: `c${i}`, experience: `e${i}`, cwd: CWD,
       })
     }
     const conditions = collectConditions({ ...env, keys: ['fragments'] })
     assert.equal(conditions.length, 1)
     assert.equal(conditions[0].key, 'fragments')
-    assert.equal(conditions[0].scope, 'global')
+    assert.equal(conditions[0].scope, 'session:test-session')
     assert.deepEqual(Object.keys(conditions[0]).sort(), ['key', 'scope'])
     const rendered = renderAttention({ conditions, locale: 'zh' })
     assert.ok(rendered.text.includes('碎片池：触发阈值条件'))
@@ -135,15 +133,15 @@ test('code does not derive work candidates from counts; shape notices come from 
     assert.deepEqual(pwshConds.map((c) => c.key), ['pwsh'])
     const rendered = renderAttention({ conditions: pwshConds, locale: 'zh' }).text
     assert.ok(rendered.includes('手写 pwsh 使用形状'))
-    assert.ok(rendered.includes('语义'))
     assert.ok(rendered.includes('memory recall target=pwsh'))
+    assert.ok(!rendered.includes('通读原始命令样本'), 'event notice points to the query without repeating the whole method')
 
     shapeUsage.bump('py'); shapeUsage.bump('py')
     const both = collectConditions({ ...env, keys: ['pwsh', 'scripts'] })
     assert.deepEqual(both.map((c) => c.key).sort(), ['pwsh', 'scripts'])
     const pyText = renderAttention({ conditions: both, locale: 'zh' }).text
     assert.ok(pyText.includes('手写 py 使用形状'))
-    assert.ok(pyText.includes('run_py'))
+    assert.ok(pyText.includes('python'))
   } finally {
     cleanup(dir)
   }
@@ -189,11 +187,31 @@ test('low-use registered tools emit a review pointer and require asking the user
   }
 })
 
+test('low-use attention only considers tools mounted in the current agent face', () => {
+  const env = setup({ toolUsageReviewDays: 0, toolUsageLowCalls: 0 })
+  try {
+    const toolUsage = new ToolUsageStore(env.dir)
+    toolUsage.observe(['grep', 'read', 'make_29'])
+    toolUsage.record({ tool: 'grep' })
+    const none = collectConditions({
+      ...env, toolUsage, mountedTools: ['grep'], keys: ['toolUsage'],
+    })
+    assert.equal(none.length, 0, 'unmounted low-use rows from other sessions do not trigger a reminder')
+    const some = collectConditions({
+      ...env, toolUsage, mountedTools: ['grep', 'read'], keys: ['toolUsage'],
+    })
+    assert.equal(some.length, 1, 'a low-use tool in the current face still triggers')
+    assert.equal(some[0].key, 'toolUsage')
+  } finally {
+    cleanup(env.dir)
+  }
+})
+
 test('multiple triggers render as one event list; hints can share the same notice', () => {
   const env = setup()
   try {
     for (const text of ['fact one', 'fact two', 'fact three']) env.store.add('memory', text, env.agent)
-    for (let i = 0; i < 5; i++) env.pool.append({ phenomenon: `p${i}`, condition: `c${i}`, tag: 't', kind: 'method', cwd: CWD })
+    for (let i = 0; i < 5; i++) env.pool.append({ background: `p${i}`, conclusion: `c${i}`, experience: `e${i}`, cwd: CWD })
     const conditions = collectConditions({ ...env, keys: ATTENTION_KEYS })
     assert.equal(conditions.length, 2)
     assert.deepEqual(conditions.map((c) => c.key), ['track:memory', 'fragments'])
@@ -209,7 +227,7 @@ test('multiple triggers render as one event list; hints can share the same notic
 
     const hintOnly = renderAttention({ conditions: [], hints: ['x 刚才失败后成功'], locale: 'zh' })
     assert.ok(hintOnly.text.startsWith('[dsh-hone] 提示：\n- x 刚才失败后成功'))
-    assert.ok(SKILL_REFS.every((name) => hintOnly.text.includes(name)))
+    assert.ok(!hintOnly.text.includes('rule-optimization'), 'hints do not append tooling-skills advertising')
     assert.equal(hintOnly.summary, 'dsh-hone 提示')
 
     const both = renderAttention({ conditions: [conditions[0]], hints: ['x 刚才失败后成功'], locale: 'zh' })
@@ -243,7 +261,8 @@ test('condition scopes share global/project views and keep session views separat
   const b = { id: 's2', session: { header: { cwd: 'D:/p' } } }
   const c = { id: 's3', session: { header: { cwd: 'D:/q' } } }
   assert.equal(conditionScope(a, 'track:memory', config), 'global')
-  assert.equal(conditionScope(a, 'fragments', config), 'global')
+  assert.equal(conditionScope(a, 'fragments', config), 'session:s1')
+  assert.notEqual(conditionScope(a, 'fragments', config), conditionScope(b, 'fragments', config))
   assert.equal(conditionScope(a, 'pwsh', config), 'global')
   assert.equal(conditionScope(a, 'scripts', config), 'global')
   assert.equal(conditionScope(a, 'toolUsage', config), 'global')

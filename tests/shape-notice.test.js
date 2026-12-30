@@ -33,7 +33,7 @@ function makeAgent() {
 const execOf = (agent, name, args = {}) => ({ name, arguments: args, agent, signal: { aborted: false } })
 const ok = { isError: false, value: {} }
 
-test('usage-volume conditions fire for pwsh and handwritten python (run_py)', () => {
+test('usage-volume conditions fire for pwsh and handwritten python (python)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'hone-shape-vol-'))
   try {
     const config = resolveConfig({ memoryDir: dir, branchFilter: false, pwshDailyRuns: 3, scriptsDailyRuns: 3 })
@@ -46,8 +46,8 @@ test('usage-volume conditions fire for pwsh and handwritten python (run_py)', ()
     const conditions = collectConditions({ config, shapeUsage, agent, keys })
     assert.deepEqual(conditions.map((c) => c.key).sort(), ['pwsh', 'scripts'])
     const text = renderAttention({ conditions, locale: 'zh' }).text
-    assert.ok(text.includes('手写 pwsh 使用形状：今天的手写 pwsh 调用量已超过每日阈值'))
-    assert.ok(text.includes('手写 py 使用形状（run_py / python -c / .py 脚本）：今天的手写 py 调用量已超过每日阈值'))
+    assert.ok(text.includes('手写 pwsh 使用形状：今日调用量超过每日阈值'))
+    assert.ok(text.includes('手写 py 使用形状（python 工具）：今日调用量超过每日阈值'))
     assert.ok(text.includes('memory recall target=pwsh'))
     assert.ok(text.includes('memory recall target=scripts'))
   } finally {
@@ -55,40 +55,40 @@ test('usage-volume conditions fire for pwsh and handwritten python (run_py)', ()
   }
 })
 
-test('run_py inline calls land in the script journal and daily volume notifies the agent', () => {
+test('python inline calls land in the script journal and daily volume notifies the agent', () => {
   const env = makeEnv({ scriptsDailyRuns: 3 })
   try {
     const agent = makeAgent()
     env.state.listeners['agent/created']({ agent })
     for (const code of ['print(1)', 'print(2)']) {
-      env.state.listeners['tools/result'](execOf(agent, 'run_py', { code }), ok)
+      env.state.listeners['tools/result'](execOf(agent, 'python', { code }), ok)
     }
     assert.equal(env.scripts.read().length, 2)
     assert.equal(agent.injected.length, 0, 'below the daily threshold is quiet')
-    env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print(3)' }), ok)
+    env.state.listeners['tools/result'](execOf(agent, 'python', { code: 'print(3)' }), ok)
     assert.equal(env.scripts.read().length, 3)
     assert.equal(agent.injected.length, 1)
     const text = agent.injected[0].content[0].text
     assert.ok(text.includes('手写 py 使用形状'), text)
-    assert.ok(text.includes('run_py'))
-    assert.ok(env.scripts.read().every((row) => row.command === 'run_py'), 'run_py is recorded as the command source on each raw row')
+    assert.ok(text.includes('python'))
+    assert.ok(env.scripts.read().every((row) => row.command === 'python'), 'python is recorded as the command source on each raw row')
   } finally {
     rmSync(env.dir, { recursive: true, force: true })
   }
 })
 
-test('repeated identical run_py code stays raw rows; the LLM (not the code) decides it is repeated work', async () => {
+test('repeated identical python code stays raw rows; the LLM (not the code) decides it is repeated work', async () => {
   const env = makeEnv({ scriptsDailyRuns: 1000 })
   try {
     const agent = makeAgent()
     env.state.listeners['agent/created']({ agent })
-    for (let i = 0; i < 5; i++) env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print("same")' }), ok)
+    for (let i = 0; i < 5; i++) env.state.listeners['tools/result'](execOf(agent, 'python', { code: 'print("same")' }), ok)
     assert.equal(env.scripts.count(), 5, 'every call is its own raw row — no fingerprint merge')
     assert.equal(agent.injected.length, 0, 'five identical snippets never raise a code-made work notice')
 
     const recalled = await env.state.tool.execute({ action: 'recall', target: 'scripts' }, { agent, signal: { aborted: false } })
     assert.equal(recalled.entries.length, 5)
-    assert.ok(recalled.entries[0].includes('[run_py]'), 'each sample names its source tool')
+    assert.ok(recalled.entries[0].includes('[python]'), 'each sample names its source tool')
 
     const verdict = await env.state.tool.execute(
       { action: 'work', state: 'proposed', content: '反复跑同一条 print("same") 分析：可沉淀成脚本' },
@@ -108,27 +108,26 @@ test('daily handwritten volume triggers the shape notice even when the ledger is
   try {
     const agent = makeAgent()
     env.state.listeners['agent/created']({ agent })
-    for (const code of ['print(1)', 'print(2)']) env.state.listeners['tools/result'](execOf(agent, 'run_py', { code }), ok)
+    for (const code of ['print(1)', 'print(2)']) env.state.listeners['tools/result'](execOf(agent, 'python', { code }), ok)
     assert.equal(agent.injected.length, 0, 'below the daily threshold is quiet')
-    env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print(3)' }), ok)
+    env.state.listeners['tools/result'](execOf(agent, 'python', { code: 'print(3)' }), ok)
     assert.equal(agent.injected.length, 1)
     assert.ok(agent.injected[0].content[0].text.includes('手写 py 使用形状'))
-    assert.ok(agent.injected[0].content[0].text.includes('今天的手写 py 调用量已超过每日阈值'))
+    assert.ok(agent.injected[0].content[0].text.includes('今日调用量超过每日阈值'))
   } finally {
     rmSync(env.dir, { recursive: true, force: true })
   }
 })
 
-test('recall target=scripts reports today’s run_py volume and the retained journal span', async () => {
+test('recall target=scripts reports today’s python volume and the retained journal span', async () => {
   const env = makeEnv({ scriptsDailyRuns: 100 })
   try {
     const agent = makeAgent()
-    for (const code of ['print(1)', 'print(2)', 'print(3)']) env.state.listeners['tools/result'](execOf(agent, 'run_py', { code }), ok)
+    for (const code of ['print(1)', 'print(2)', 'print(3)']) env.state.listeners['tools/result'](execOf(agent, 'python', { code }), ok)
     const out = await env.state.tool.execute({ action: 'recall', target: 'scripts' }, { agent, signal: { aborted: false } })
     assert.equal(out.ok, true, out.message)
-    assert.ok(out.message.includes('今日手写 py（run_py / python -c / .py）已记录 3 次'), out.message)
-    assert.ok(out.message.includes('原始样本共 3 条'))
-    assert.ok(out.message.includes('不自动清理'))
+    assert.ok(out.message.includes('今日手写 py：3 次'), out.message)
+    assert.ok(out.message.includes('流水 3 条'))
   } finally {
     rmSync(env.dir, { recursive: true, force: true })
   }

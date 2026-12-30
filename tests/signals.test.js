@@ -65,8 +65,8 @@ test('recall target=signals lists the ledger with its guidance', async () => {
     const agent = { id: 'a', session: { header: { cwd: 'D:/p' } } }
     const out = await tool.execute({ action: 'recall', target: 'signals' }, { agent, signal: { aborted: false } })
     assert.equal(out.ok, true, out.message)
-    assert.ok(out.message.includes('高信号时刻账本'))
-    assert.ok(out.message.includes('compact-extract'), 'guidance explains the extraction ledger rows')
+    assert.ok(!out.message.includes('程序自动记'), 'recall result carries the rows, not the ledger instructions')
+    assert.ok(!out.message.includes('它只是线索'), 'guidance is not repeated on every recall')
     assert.equal(out.entries.length, 3)
     assert.ok(out.entries[0].includes('[scolded]'))
     assert.ok(out.entries[1].includes('12000 tok'))
@@ -115,10 +115,12 @@ test('session event hooks: compaction, interruption, praise and scold become sig
     emit('turn/end', { turn: 2, reason: { kind: 'aborted', reason: {} } })
     assert.equal(texts().length, 2)
     assert.ok(texts()[1].includes('turn 2'))
+    assert.ok(texts()[1].includes('AGENTS 06'))
 
     emit('user/message', { id: 'm1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '不对吧，你搞错方向了' }] })
     assert.equal(texts().length, 3)
     assert.ok(texts()[2].includes('不对吧'))
+    assert.ok(texts()[2].includes('AGENTS 06'))
 
     emit('user/message', { id: 'm2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '可以' }] })
     assert.equal(texts().length, 4)

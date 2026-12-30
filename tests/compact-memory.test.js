@@ -11,8 +11,8 @@ import { apply } from '../lib/index.js'
 
 const ANSWER = JSON.stringify({
   fragments: [
-    { phenomenon: '按 area.x-panelW 摆窗口直接摆没', condition: '自绘窗口依赖宿主坐标时', tag: 'imgui-layout', kind: 'experience' },
-    { phenomenon: 'x', condition: 'y', tag: 'bogus', kind: 'decision' },
+    { background: '给 MFC 控件加了透明扩展样式后按钮点不动', conclusion: '样式让点击穿透到下层；去掉样式并复核资源后恢复', experience: '子控件点不动先查扩展样式再查层级与门控' },
+    { background: 'x', conclusion: 'y' },
   ],
   facts: [
     { tag: 'GT版本', content: 'GT 当前交付 1.0.177' },
@@ -33,10 +33,12 @@ function fakeLlm(answer) {
   }
 }
 
-test('parseExtract: fences, caps, invalid kinds dropped, malformed -> empty', () => {
+test('parseExtract: fences, caps, invalid fragments dropped, malformed -> empty', () => {
   const parsed = parseExtract('```json\n' + ANSWER + '\n```')
-  assert.equal(parsed.fragments.length, 1, 'invalid kind dropped')
-  assert.equal(parsed.fragments[0].tag, 'imgui-layout')
+  assert.equal(parsed.fragments.length, 1, 'fragment missing experience dropped')
+  assert.equal(parsed.fragments[0].background, '给 MFC 控件加了透明扩展样式后按钮点不动')
+  assert.equal(parsed.fragments[0].conclusion, '样式让点击穿透到下层；去掉样式并复核资源后恢复')
+  assert.equal(parsed.fragments[0].experience, '子控件点不动先查扩展样式再查层级与门控')
   assert.equal(parsed.facts.length, 1)
   assert.equal(parseExtract('not json at all').verdict, 'invalid')
   assert.equal(parseExtract('').verdict, 'none')
@@ -47,19 +49,22 @@ test('parseExtract: fences, caps, invalid kinds dropped, malformed -> empty', ()
     assert.equal(empty.facts.length, 0)
   }
   const many = JSON.stringify({
-    fragments: Array.from({ length: 9 }, (_, i) => ({ phenomenon: `p${i}`, condition: 'c', tag: `t${i}`, kind: 'method' })),
+    fragments: Array.from({ length: 9 }, (_, i) => ({ background: `b${i}`, conclusion: `c${i}`, experience: `e${i}` })),
     facts: Array.from({ length: 9 }, (_, i) => ({ tag: `f${i}`, content: 'x' })),
   })
   const capped = parseExtract(many)
-  assert.equal(capped.fragments.length, 3)
+  assert.equal(capped.fragments.length, 2)
   assert.equal(capped.facts.length, 2)
 })
 
-test('buildExtractPrompt carries the checkpoint and known tags', () => {
-  const text = buildExtractPrompt('X'.repeat(100), { tags: ['alpha', 'beta'] })
+test('buildExtractPrompt teaches the three-part shape and default None', () => {
+  const text = buildExtractPrompt('X'.repeat(100))
   assert.ok(text.includes('<checkpoint>'))
-  assert.ok(text.includes('alpha、beta'))
+  assert.ok(text.includes('background'))
+  assert.ok(text.includes('conclusion'))
+  assert.ok(text.includes('experience'))
   assert.ok(text.includes('只输出 None'), 'asks the model to answer None when nothing is worth keeping')
+  assert.ok(!text.includes('phenomenon'), 'old field names are gone')
 })
 
 test('extractCompactionMemory writes fragments + facts, dedupes on the second run', async () => {
@@ -79,14 +84,13 @@ test('extractCompactionMemory writes fragments + facts, dedupes on the second ru
     assert.equal(first.facts, 1)
     assert.equal(first.skipped, 0)
     assert.equal(pool.list().length, 1)
+    assert.equal(pool.read()[0].background, '给 MFC 控件加了透明扩展样式后按钮点不动')
     assert.equal(store.entriesOf('facts', agent).length, 1)
     assert.ok(store.entriesOf('facts', agent)[0].includes('[tag:GT版本] GT 当前交付 1.0.177'))
-    // the call reused the summarizer route, as a hand-built one-shot
     assert.equal(llm.calls.length, 1)
     assert.equal(llm.calls[0].provider, 'p')
     assert.equal(llm.calls[0].model, 'm')
     assert.equal(llm.calls[0].purpose, 'dsh-hone-memory-extract')
-    // second run: same tags already exist -> nothing new
     const second = await extractCompactionMemory({
       llm, summary, provider: 'p', model: 'm', sessionId: 's-1', cwd: 'D:/p', pool, store, agent, ttlDays: 60,
     })
@@ -211,7 +215,7 @@ test('compaction hook records a literal None reply and discards it without writi
     assert.equal(extract.detail, 'none')
     assert.equal(extract.excerpt, 'None')
     assert.ok(extract.note.includes('自动丢弃'))
-    assert.equal(agent.injected.length, 1, 'extraction stays out of the conversation')
+    assert.equal(agent.injected.length, 1, 'extraction stays out of the chat')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

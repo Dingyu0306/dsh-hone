@@ -497,22 +497,22 @@ test('检验点 7／值级失败：exitCode、ok:false、命令超时也入账�
     assert.equal(row('pwsh', 'EXIT_1')?.count, 1, 'pwsh exitCode=1 应入账')
     assert.equal(row('pwsh', 'EXIT_1')?.example, 'boom', '应带 stderr 摘要')
 
-    // run_py 的 ok:false + exit_code，stderr 里的错误类型进 example。
-    handler(execOf('run_py'), { isError: false, value: { ok: false, exit_code: 1, timed_out: false, stderr: 'Traceback...\nSyntaxError: bad' } })
-    assert.equal(row('run_py', 'EXIT_1')?.count, 1, 'run_py ok:false/exit 1 应入账')
-    assert.match(row('run_py', 'EXIT_1')?.example ?? '', /SyntaxError: bad/)
+    // python 的 ok:false + exit_code，stderr 里的错误类型进 example。
+    handler(execOf('python'), { isError: false, value: { ok: false, exit_code: 1, timed_out: false, stderr: 'Traceback...\nSyntaxError: bad' } })
+    assert.equal(row('python', 'EXIT_1')?.count, 1, 'python ok:false/exit 1 应入账')
+    assert.match(row('python', 'EXIT_1')?.example ?? '', /SyntaxError: bad/)
 
     // memory 自己的参数错误也是 ok:false（不是协议级 isError）。
     handler(execOf('memory'), { isError: false, value: { ok: false, message: 'missing target' } })
     assert.equal(row('memory', 'missing target')?.count, 1, 'memory ok:false 应入账')
 
     // 运行中命令超时（有 stdout/stderr 字段）算失败。
-    handler(execOf('run_py'), { isError: false, value: { ok: false, exit_code: null, timed_out: true, stderr: '' } })
-    assert.equal(row('run_py', 'TIMEOUT')?.count, 1, '命令超时应入账')
+    handler(execOf('python'), { isError: false, value: { ok: false, exit_code: null, timed_out: true, stderr: '' } })
+    assert.equal(row('python', 'TIMEOUT')?.count, 1, '命令超时应入账')
 
     // 用户中断的命令结果（value.aborted=true，非协议级 isError）也按 ABORTED 入账。
-    handler(execOf('run_py'), { isError: false, value: { ok: false, exit_code: null, timed_out: false, aborted: true, stderr: '' } })
-    assert.equal(row('run_py', 'ABORTED')?.count, 1, 'value.aborted=true 也应入账')
+    handler(execOf('python'), { isError: false, value: { ok: false, exit_code: null, timed_out: false, aborted: true, stderr: '' } })
+    assert.equal(row('python', 'ABORTED')?.count, 1, 'value.aborted=true 也应入账')
 
     // wait_agent 的 timedOut:true 是正常返回（没有命令输出字段），不能算失败。
     const before = probe.merged({ cwd: CWD }).all.length
@@ -525,5 +525,27 @@ test('检验点 7／值级失败：exitCode、ok:false、命令超时也入账�
     assert.equal(probe.merged({ cwd: CWD }).all.length, before, '成功值不应入账')
   } finally {
     cleanup(dir)
+  }
+})
+
+test('legacy run_py failures fold into python and keep their count', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hone-failures-legacy-'))
+  try {
+    const store = new FailureStore(dir)
+    writeFileSync(join(dir, 'FAILURES.jsonl'), `${JSON.stringify({
+      tool: 'run_py', code: 'EXIT_1', count: 7,
+      firstSeen: '2026-12-01T00:00:00.000Z', lastSeen: '2026-12-02T00:00:00.000Z',
+      example: 'old error', params: '{}',
+    })}\n`, 'utf8')
+    store.record({ tool: 'python', code: 'EXIT_1', message: 'new error', params: {} })
+    const rows = store.list()
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].tool, 'python')
+    assert.equal(rows[0].count, 8)
+    assert.equal(rows[0].example, 'new error')
+    assert.equal(store.forget('python', 'global').removed, 1)
+    assert.equal(store.list().length, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })

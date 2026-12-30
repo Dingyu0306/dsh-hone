@@ -31,8 +31,8 @@ test('inline and script runs append one raw row each — no fingerprint grouping
   const dir = mkdtempSync(join(tmpdir(), 'hone-scripts-raw-'))
   try {
     const store = new ScriptStore(dir)
-    store.recordInline({ code: 'print(1)', cwd: CWD, command: 'run_py' })
-    store.recordInline({ code: 'print(1)', cwd: CWD, command: 'run_py' })
+    store.recordInline({ code: 'print(1)', cwd: CWD, command: 'python' })
+    store.recordInline({ code: 'print(1)', cwd: CWD, command: 'python' })
     store.recordRun({ path: 'D:/p/a.py', cwd: CWD, command: 'python a.py' })
     store.recordRun({ path: 'D:/p/a.py', cwd: CWD, command: 'python a.py' })
     const rows = store.read()
@@ -55,9 +55,9 @@ test('day shards keep yesterday’s samples; legacy aggregated rows are ignored;
     const store = new ScriptStore(dir, { retentionDays: 2 })
     assert.equal(store.count(), 0, 'legacy root-level aggregated rows are not read')
     mkdirSync(store.dir, { recursive: true })
-    writeFileSync(store.fileOf(dayOffset(-3)), `${JSON.stringify({ time: new Date().toISOString(), cwd: CWD, kind: 'inline', excerpt: 'old', command: 'run_py' })}\n`, 'utf8')
-    writeFileSync(store.fileOf(dayOffset(-1)), `${JSON.stringify({ time: new Date().toISOString(), cwd: CWD, kind: 'inline', excerpt: 'print(9)', command: 'run_py' })}\n`, 'utf8')
-    store.recordInline({ code: 'print(1)', cwd: CWD, command: 'run_py' })
+    writeFileSync(store.fileOf(dayOffset(-3)), `${JSON.stringify({ time: new Date().toISOString(), cwd: CWD, kind: 'inline', excerpt: 'old', command: 'python' })}\n`, 'utf8')
+    writeFileSync(store.fileOf(dayOffset(-1)), `${JSON.stringify({ time: new Date().toISOString(), cwd: CWD, kind: 'inline', excerpt: 'print(9)', command: 'python' })}\n`, 'utf8')
+    store.recordInline({ code: 'print(1)', cwd: CWD, command: 'python' })
     assert.deepEqual(store.days(), [dayOffset(-1), todayStamp()], 'old shard pruned, yesterday kept')
     assert.equal(store.list({ filter: 'old' }).length, 0)
     assert.equal(store.list({ filter: 'print(9)' }).length, 1, 'yesterday is still reviewable today')
@@ -72,22 +72,22 @@ test('day shards keep yesterday’s samples; legacy aggregated rows are ignored;
   }
 })
 
-test('pwsh python -c, run_py inline and run_py file all land in the script journal; failures do not', () => {
+test('pwsh python -c, python inline and python file all land in the script journal; failures do not', () => {
   const env = makeEnv()
   try {
     const agent = { id: 'a', session: { header: { cwd: CWD } }, inject() {} }
     env.state.listeners['tools/result'](execOf(agent, 'pwsh', { command: 'python -c "print(1)"' }), ok)
-    env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print(2)' }), ok)
-    env.state.listeners['tools/result'](execOf(agent, 'run_py', { file: 'D:/p/a.py' }), ok)
-    env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print(3)' }), fail)
-    env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print(4)' }), { isError: false, value: { ok: false, exit_code: 1 } })
+    env.state.listeners['tools/result'](execOf(agent, 'python', { code: 'print(2)' }), ok)
+    env.state.listeners['tools/result'](execOf(agent, 'python', { file: 'D:/p/a.py' }), ok)
+    env.state.listeners['tools/result'](execOf(agent, 'python', { code: 'print(3)' }), fail)
+    env.state.listeners['tools/result'](execOf(agent, 'python', { code: 'print(4)' }), { isError: false, value: { ok: false, exit_code: 1 } })
     env.state.listeners['tools/result'](execOf(agent, 'pwsh', { command: 'Get-Date' }), ok)
     const rows = env.scripts.read()
     assert.equal(rows.length, 3)
     assert.deepEqual(rows.map((r) => r.kind), ['inline', 'inline', 'script'])
     assert.equal(rows[0].command, 'python -c "print(1)"')
-    assert.equal(rows[1].command, 'run_py')
-    assert.ok(rows[2].command.startsWith('run_py file:'))
+    assert.equal(rows[1].command, 'python')
+    assert.ok(rows[2].command.startsWith('python file:'))
     assert.ok(rows[2].path.endsWith('a.py'))
   } finally {
     rmSync(env.dir, { recursive: true, force: true })

@@ -48,7 +48,7 @@ function mockCtx() {
 
 test('plugin contract: name, inject surface, DEFAULTS', () => {
   assert.equal(name, 'dsh-hone')
-  assert.deepEqual(inject, ['tools', 'systemPrompt'])
+  assert.deepEqual(inject, ['tools', 'systemPrompt', 'jobs'])
   assert.equal(DEFAULTS.progressiveDisclosure, 'auto')
   assert.equal(DEFAULTS.scriptsRepeatThreshold, 5)
   assert.equal(DEFAULTS.pwshRepeatThreshold, 5)
@@ -71,7 +71,7 @@ test('apply registers the memory tool, the snapshot context, the protocol sectio
     assert.ok(state.tool)
     assert.equal(state.tool.name, 'memory')
     assert.deepEqual(state.tool.parameters.properties.action.enum, ['recall', 'remember', 'forget', 'work', 'feedback'])
-    assert.equal(state.tools.run_py?.name, 'run_py', 'the python execution tool is registered beside memory')
+    assert.equal(state.tools.python?.name, 'python', 'the python execution tool is registered beside memory')
     assert.ok(state.snapshot)
     assert.equal(state.snapshot.name, 'hone:snapshot')
     assert.equal(typeof state.snapshot.text, 'function')
@@ -81,7 +81,11 @@ test('apply registers the memory tool, the snapshot context, the protocol sectio
     const protocolText = state.protocol.text({ agent })
     assert.ok(protocolText.includes('等用户决定后再改'))
     assert.ok(protocolText.includes('升格常驻提示词'), 'protocol carries the standing-prompt gate')
-    assert.ok(protocolText.includes('action=feedback'), 'protocol points self-feedback at the maintenance session')
+    assert.ok(state.tool.parameters.properties.action.description.includes('memory 插件优化工具会话'), 'action description names the feedback target session')
+    assert.ok(protocolText.includes('action=feedback'), 'protocol points feedback at the memory-plugin optimization-tool session')
+    assert.ok(protocolText.includes('memory 插件优化工具会话'), 'protocol names the feedback target session')
+    assert.ok(protocolText.includes('FEEDBACK_TARGET.txt'), 'protocol names the target-session pointer')
+    assert.ok(protocolText.includes('DSH 插件面'), 'protocol covers every DSH plugin surface, not only dsh-hone')
     assert.equal(state.protocol.text({ agent: { session: { header: { origin: 'subagent', cwd: 'D:/p' } } } }), '')
     assert.equal(typeof state.listeners['tools/result'], 'function')
     assert.equal(typeof state.listeners['agent/created'], 'function')
@@ -150,6 +154,41 @@ test('tools/result records the whole registered roster and triggers a low-use re
     const text = injected[0].content.map((block) => block.text).join('\n')
     assert.ok(text.includes('工具使用：有登记后很少使用的工具'))
     assert.ok(text.includes('ask_user'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('roster observation is per agent: another live agent tools do not become available or candidates', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hone-plugin-face-'))
+  try {
+    const { ctx, state } = mockCtx()
+    apply(ctx, { memoryDir: dir, toolUsageReviewDays: 0, toolUsageLowCalls: 0 })
+    const injected = []
+    const agent = {
+      id: 'usage-a',
+      session: { header: { cwd: 'D:/p' } },
+      inject(message) { injected.push(message) },
+    }
+    const other = { id: 'usage-b', session: { header: { cwd: 'D:/q' } } }
+    ctx.get = (name) => (name === 'agents' ? { list: () => [agent, other] } : undefined)
+    ctx.tools.getAll = (who) => (who === agent ? [{ name: 'grep' }] : [{ name: 'make_29' }])
+    state.listeners['tools/result'](
+      { name: 'grep', agent, arguments: {}, signal: { aborted: false } },
+      { isError: false, value: {} },
+    )
+    const rows = new ToolUsageStore(dir).list()
+    assert.deepEqual(rows.map((row) => [row.tool, row.count]), [['grep', 1]])
+    assert.equal(rows.some((row) => row.tool === 'make_29'), false, 'other agents tools are not observed')
+    assert.equal(injected.length, 0, 'nothing low-use is mounted in this agent face')
+
+    ctx.tools.getAll = (who) => (who === agent ? [{ name: 'grep' }, { name: 'never' }] : [{ name: 'make_29' }])
+    state.listeners['tools/result'](
+      { name: 'grep', agent, arguments: {}, signal: { aborted: false } },
+      { isError: false, value: {} },
+    )
+    assert.equal(injected.length, 1, 'a genuinely low-use mounted tool still triggers')
+    assert.equal(new ToolUsageStore(dir).list().some((row) => row.tool === 'make_29'), false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

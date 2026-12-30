@@ -12,8 +12,8 @@ import { WorkStore } from '../lib/work.js'
 
 const CWD = 'D:/p'
 
-function makeEnv(overrides = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'hone-notify-'))
+function makeEnv(overrides = {}, existingDir) {
+  const dir = existingDir ?? mkdtempSync(join(tmpdir(), 'hone-notify-'))
   const state = { listeners: {}, tool: null, snapshot: null, disposers: 0 }
   const ctx = {
     tools: {
@@ -98,7 +98,7 @@ test('multiple conditions are combined into one brief notice', () => {
   const env = makeEnv()
   try {
     for (const text of ['one', 'two', 'three']) env.store.add('memory', text)
-    for (let i = 0; i < 3; i++) env.pool.append({ phenomenon: `p${i}`, condition: 'c', tag: 't', kind: 'method', cwd: CWD })
+    for (let i = 0; i < 3; i++) env.pool.append({ background: `p${i}`, conclusion: 'c', experience: 'e', cwd: CWD })
     const agent = makeAgent()
     env.state.listeners['agent/created']({ agent })
     assert.equal(agent.injected.length, 1)
@@ -108,7 +108,7 @@ test('multiple conditions are combined into one brief notice', () => {
     assert.ok(text.includes('- 碎片池：触发阈值条件'))
     assert.ok(text.includes('hone:protocol'))
     assert.ok(text.includes('这是触发事件，不是当前状态'))
-    assert.ok(text.includes('只有当次结果算数'))
+    assert.ok(text.includes('按入口重读'))
   } finally {
     cleanup(env.dir)
   }
@@ -144,16 +144,16 @@ test('daily handwritten python volume fires the shape notice once per scope', ()
     const agent = makeAgent()
     env.state.listeners['agent/created']({ agent })
     assert.equal(agent.injected.length, 0)
-    env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print(1)' }), ok)
+    env.state.listeners['tools/result'](execOf(agent, 'python', { code: 'print(1)' }), ok)
     assert.equal(agent.injected.length, 0, 'daily volume below threshold')
-    env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print(2)' }), ok)
+    env.state.listeners['tools/result'](execOf(agent, 'python', { code: 'print(2)' }), ok)
     assert.equal(agent.injected.length, 1)
     const text = agent.injected[0].content[0].text
     assert.ok(text.includes('手写 py 使用形状'))
     assert.ok(text.includes('memory recall target=scripts'))
-    assert.ok(text.includes('语义'))
-    assert.equal(new ScriptStore(env.dir).count(), 2, 'each run_py call is its own raw row')
-    env.state.listeners['tools/result'](execOf(agent, 'run_py', { code: 'print(3)' }), ok)
+    assert.ok(!text.includes('语义'), 'event notice does not repeat the whole analysis method')
+    assert.equal(new ScriptStore(env.dir).count(), 2, 'each python call is its own raw row')
+    env.state.listeners['tools/result'](execOf(agent, 'python', { code: 'print(3)' }), ok)
     assert.equal(agent.injected.length, 1, 'same agent keeps the claim')
   } finally {
     cleanup(env.dir)
@@ -294,6 +294,43 @@ test('a shared condition is claimed once across sessions, and a disposed claim c
     env.state.listeners['tools/result'](execOf(second, 'memory', { action: 'recall', target: 'memory' }), ok)
     assert.equal(second.injected.length, 1, 'a disposed owner releases the shared claim')
     assert.ok(second.injected[0].content[0].text.includes('memory recall target=memory'))
+  } finally {
+    cleanup(env.dir)
+  }
+})
+
+test('an active claim survives hot reload; a disposed owner releases it', async () => {
+  const env = makeEnv()
+  try {
+    for (const text of ['one', 'two', 'three']) env.store.add('memory', text)
+    const first = makeAgent()
+    env.state.listeners['agent/created']({ agent: first })
+    assert.equal(first.injected.length, 1)
+
+    // Hot reload: fresh plugin instance on the same memoryDir; condition unchanged.
+    const reloaded = makeEnv({}, env.dir)
+    const second = makeAgent()
+    reloaded.state.listeners['agent/created']({ agent: second })
+    assert.equal(second.injected.length, 0, 'unchanged over-limit condition stays quiet across reload')
+
+    // Disposing the owner (matching by persisted owner id) releases the claim.
+    const third = makeAgent()
+    third.id = 'c'
+    reloaded.state.listeners['agent/disposed']({ agent: second })
+    reloaded.state.listeners['agent/created']({ agent: third })
+    assert.equal(third.injected.length, 1, 'a new owner after dispose gets the notice')
+
+    // Resolve, then cross again in the reloaded instance.
+    const exec = { agent: third, signal: { aborted: false } }
+    const list = await reloaded.tool.execute({ action: 'recall', target: 'memory' }, exec)
+    const ids = list.entries.map((line) => line.slice(1, 9))
+    await reloaded.tool.execute({ action: 'forget', target: 'memory', ids: ids.slice(0, 2) }, exec)
+    reloaded.state.listeners['tools/result'](execOf(third, 'memory', { action: 'forget', target: 'memory' }), ok)
+    assert.equal(third.injected.length, 1, 'resolving does not send a message')
+    await reloaded.tool.execute({ action: 'remember', target: 'memory', content: 'four' }, exec)
+    await reloaded.tool.execute({ action: 'remember', target: 'memory', content: 'five' }, exec)
+    reloaded.state.listeners['tools/result'](execOf(third, 'memory', { action: 'remember', target: 'memory' }), ok)
+    assert.equal(third.injected.length, 2, 'resolved then re-crossed condition notifies again')
   } finally {
     cleanup(env.dir)
   }
